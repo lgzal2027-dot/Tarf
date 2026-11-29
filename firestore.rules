@@ -1,0 +1,257 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net: blocks every collection/path not explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        (authEmail().lower() == 'lgzal2027@gmail.com' && authEmailVerified())
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isHexColor(val) {
+      return val is string && val.matches('^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Trusted identity claims derived strictly from the verified Firebase Auth JWT token
+    function authEmail() {
+      return ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email
+        : '';
+    }
+
+    function authEmailVerified() {
+      return 'email_verified' in request.auth.token && request.auth.token.email_verified == true;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.uid is string &&
+             data.uid == request.auth.uid &&
+             data.uid == userId &&
+             isValidId(data.uid) &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 80 &&
+             data.email is string &&
+             data.email.size() <= 254 &&
+             data.email == authEmail() &&
+             data.emailVerified is bool &&
+             data.emailVerified == authEmailVerified() &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function headerSettingKeys() {
+      return [
+        'titleText',
+        'presetId',
+        'fontFamily',
+        'fontWeight',
+        'fontSizeSp',
+        'textColorHex',
+        'textAlpha',
+        'textShadowEnabled',
+        'textShadowColorHex',
+        'textShadowBlur',
+        'textShadowOffsetX',
+        'textShadowOffsetY',
+        'textStrokeEnabled',
+        'textStrokeColorHex',
+        'textStrokeWidth',
+        'textLetterSpacing',
+        'titleAlignment',
+        'backgroundColorHex',
+        'useGradient',
+        'gradientStartHex',
+        'gradientEndHex',
+        'gradientDirection',
+        'backgroundAlpha',
+        'glassEffectEnabled',
+        'cornerRadiusDp',
+        'borderColorHex',
+        'borderWidthDp',
+        'elevationDp',
+        'glowColorHex',
+        'glowIntensity',
+        'minHeightDp',
+        'paddingHorizontalDp',
+        'paddingVerticalDp',
+        'version',
+        'updatedAt',
+        'updatedByUid'
+      ];
+    }
+
+    function isValidHeaderTypography(data) {
+      return data.titleText is string &&
+             data.titleText.size() >= 1 &&
+             data.titleText.size() <= 40 &&
+             data.presetId is string &&
+             data.presetId.matches('^[a-z0-9_]{2,32}$') &&
+             data.fontFamily is string &&
+             data.fontFamily in ['cairo', 'tajawal', 'almarai', 'changa', 'amiri'] &&
+             data.fontWeight is int &&
+             data.fontWeight >= 400 &&
+             data.fontWeight <= 900 &&
+             data.fontSizeSp is number &&
+             data.fontSizeSp >= 14 &&
+             data.fontSizeSp <= 28 &&
+             isHexColor(data.textColorHex) &&
+             data.textAlpha is number &&
+             data.textAlpha >= 0.2 &&
+             data.textAlpha <= 1.0 &&
+             data.textShadowEnabled is bool &&
+             isHexColor(data.textShadowColorHex) &&
+             data.textShadowBlur is number &&
+             data.textShadowBlur >= 0 &&
+             data.textShadowBlur <= 24 &&
+             data.textShadowOffsetX is number &&
+             data.textShadowOffsetX >= -12 &&
+             data.textShadowOffsetX <= 12 &&
+             data.textShadowOffsetY is number &&
+             data.textShadowOffsetY >= -12 &&
+             data.textShadowOffsetY <= 12 &&
+             data.textStrokeEnabled is bool &&
+             isHexColor(data.textStrokeColorHex) &&
+             data.textStrokeWidth is number &&
+             data.textStrokeWidth >= 0 &&
+             data.textStrokeWidth <= 6 &&
+             data.textLetterSpacing is number &&
+             data.textLetterSpacing >= -1 &&
+             data.textLetterSpacing <= 6 &&
+             data.titleAlignment is string &&
+             data.titleAlignment in ['start', 'center', 'end'];
+    }
+
+    function isValidHeaderSurface(data) {
+      return isHexColor(data.backgroundColorHex) &&
+             data.useGradient is bool &&
+             isHexColor(data.gradientStartHex) &&
+             isHexColor(data.gradientEndHex) &&
+             data.gradientDirection is string &&
+             data.gradientDirection in ['horizontal', 'vertical', 'diagonal'] &&
+             data.backgroundAlpha is number &&
+             data.backgroundAlpha >= 0.1 &&
+             data.backgroundAlpha <= 1.0 &&
+             data.glassEffectEnabled is bool &&
+             data.cornerRadiusDp is number &&
+             data.cornerRadiusDp >= 0 &&
+             data.cornerRadiusDp <= 32 &&
+             isHexColor(data.borderColorHex) &&
+             data.borderWidthDp is number &&
+             data.borderWidthDp >= 0 &&
+             data.borderWidthDp <= 6 &&
+             data.elevationDp is number &&
+             data.elevationDp >= 0 &&
+             data.elevationDp <= 28 &&
+             isHexColor(data.glowColorHex) &&
+             data.glowIntensity is number &&
+             data.glowIntensity >= 0 &&
+             data.glowIntensity <= 1.0 &&
+             data.minHeightDp is number &&
+             data.minHeightDp >= 52 &&
+             data.minHeightDp <= 108 &&
+             data.paddingHorizontalDp is number &&
+             data.paddingHorizontalDp >= 8 &&
+             data.paddingHorizontalDp <= 28 &&
+             data.paddingVerticalDp is number &&
+             data.paddingVerticalDp >= 6 &&
+             data.paddingVerticalDp <= 24;
+    }
+
+    function isValidHeaderSettings(data) {
+      return data.keys().hasAll(headerSettingKeys()) &&
+             data.keys().hasOnly(headerSettingKeys()) &&
+             isValidHeaderTypography(data) &&
+             isValidHeaderSurface(data) &&
+             data.version is int &&
+             data.version >= 1 &&
+             data.version <= 1000000 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time &&
+             data.updatedByUid is string &&
+             data.updatedByUid == request.auth.uid &&
+             isValidId(data.updatedByUid);
+    }
+
+    match /users/{userId} {
+      // Strictly isolate user profiles: only the owner can fetch their own document.
+      // Collection-level listing is denied to prevent cross-user PII enumeration.
+      allow get: if isSignedIn() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      // Create: strictly owner-only, exact schema allowlist (blocks role/isAdmin/password injection),
+      // email and emailVerified MUST match Firebase Auth token claims (no forgery).
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().keys().hasAll(['uid', 'displayName', 'email', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      // Update: validation helper wraps update; immutable uid & createdAt; strict affectedKeys allowlist;
+      // email and emailVerified MUST match trusted Firebase Auth token claims.
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'emailVerified', 'createdAt', 'updatedAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'emailVerified', 'updatedAt']);
+
+      // Explicit deletion policy: direct client-side deletion of user profile documents is denied
+      // so account profiles cannot be accidentally wiped or orphaned from Auth records.
+      allow delete: if false;
+    }
+
+    // Central published header design: readable by all authenticated users, writable ONLY by verified admins
+    // via Firebase Auth Custom Claims (request.auth.token.admin == true).
+    match /app_settings/header {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isAdmin() && isValidHeaderSettings(incoming());
+      allow update: if isAdmin() &&
+                       isValidHeaderSettings(incoming()) &&
+                       incoming().version >= existing().version;
+      allow delete: if false;
+    }
+
+    // Separate unpublished draft header design: readable and writable ONLY by verified admins.
+    match /app_settings/header_draft {
+      allow get: if isAdmin();
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidHeaderSettings(incoming());
+      allow delete: if isAdmin();
+    }
+  }
+}

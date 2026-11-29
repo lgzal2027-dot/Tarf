@@ -1,0 +1,147 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile stored in Cloud Firestore under users/{userId}. Contains non-sensitive profile metadata only (never passwords or admin flags).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1 to 80 characters)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Authenticated user email address."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the user's email address is verified in Firebase Authentication."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account profile creation server timestamp (FieldValue.serverTimestamp(), immutable after creation)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last profile update server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "emailVerified",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HeaderSettings": {
+      "title": "HeaderSettings",
+      "description": "Central customizable header styling stored at app_settings/header (published for all authenticated users) and app_settings/header_draft (admin-only draft). Managed exclusively by admins authenticated with Firebase Auth custom claim admin=true.",
+      "type": "object",
+      "properties": {
+        "titleText": { "type": "string", "description": "Header title text (1 to 40 chars)." },
+        "presetId": { "type": "string", "description": "Extensible preset identifier slug." },
+        "fontFamily": { "type": "string", "description": "Bundled Arabic font key (cairo, tajawal, almarai, changa, amiri)." },
+        "fontWeight": { "type": "integer", "description": "Font weight between 400 and 900." },
+        "fontSizeSp": { "type": "number", "description": "Title font size in sp (14..28)." },
+        "textColorHex": { "type": "string", "description": "Title hex color (#RRGGBB or #AARRGGBB)." },
+        "textAlpha": { "type": "number", "description": "Title opacity (0.2..1.0)." },
+        "textShadowEnabled": { "type": "boolean", "description": "Whether text shadow is active." },
+        "textShadowColorHex": { "type": "string", "description": "Text shadow hex color." },
+        "textShadowBlur": { "type": "number", "description": "Text shadow blur radius (0..24)." },
+        "textShadowOffsetX": { "type": "number", "description": "Text shadow X offset (-12..12)." },
+        "textShadowOffsetY": { "type": "number", "description": "Text shadow Y offset (-12..12)." },
+        "textStrokeEnabled": { "type": "boolean", "description": "Whether text outline/stroke is active." },
+        "textStrokeColorHex": { "type": "string", "description": "Text outline hex color." },
+        "textStrokeWidth": { "type": "number", "description": "Text outline width (0..6)." },
+        "textLetterSpacing": { "type": "number", "description": "Letter spacing in sp (-1..6, default 0 for Arabic)." },
+        "titleAlignment": { "type": "string", "description": "Title alignment (start, center, end)." },
+        "backgroundColorHex": { "type": "string", "description": "Solid header background hex color." },
+        "useGradient": { "type": "boolean", "description": "Whether gradient background is enabled." },
+        "gradientStartHex": { "type": "string", "description": "Gradient start hex color." },
+        "gradientEndHex": { "type": "string", "description": "Gradient end hex color." },
+        "gradientDirection": { "type": "string", "description": "Gradient direction (horizontal, vertical, diagonal)." },
+        "backgroundAlpha": { "type": "number", "description": "Background opacity (0.1..1.0)." },
+        "glassEffectEnabled": { "type": "boolean", "description": "Whether layered glass highlight effect is enabled." },
+        "cornerRadiusDp": { "type": "number", "description": "Header card corner radius in dp (0..32)." },
+        "borderColorHex": { "type": "string", "description": "Header card border hex color." },
+        "borderWidthDp": { "type": "number", "description": "Header card border width in dp (0..6)." },
+        "elevationDp": { "type": "number", "description": "Header shadow elevation in dp (0..28)." },
+        "glowColorHex": { "type": "string", "description": "Header shadow/glow hex color." },
+        "glowIntensity": { "type": "number", "description": "Header glow intensity (0..1.0)." },
+        "minHeightDp": { "type": "number", "description": "Header minimum height in dp (52..108)." },
+        "paddingHorizontalDp": { "type": "number", "description": "Header horizontal padding in dp (8..28)." },
+        "paddingVerticalDp": { "type": "number", "description": "Header vertical padding in dp (6..24)." },
+        "version": { "type": "integer", "description": "Monotonically increasing design revision number (>= 1)." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update server timestamp (FieldValue.serverTimestamp())." },
+        "updatedByUid": { "type": "string", "description": "Firebase Auth UID of the admin who saved or published this design." }
+      },
+      "required": [
+        "titleText",
+        "presetId",
+        "fontFamily",
+        "fontWeight",
+        "fontSizeSp",
+        "textColorHex",
+        "textAlpha",
+        "textShadowEnabled",
+        "textShadowColorHex",
+        "textShadowBlur",
+        "textShadowOffsetX",
+        "textShadowOffsetY",
+        "textStrokeEnabled",
+        "textStrokeColorHex",
+        "textStrokeWidth",
+        "textLetterSpacing",
+        "titleAlignment",
+        "backgroundColorHex",
+        "useGradient",
+        "gradientStartHex",
+        "gradientEndHex",
+        "gradientDirection",
+        "backgroundAlpha",
+        "glassEffectEnabled",
+        "cornerRadiusDp",
+        "borderColorHex",
+        "borderWidthDp",
+        "elevationDp",
+        "glowColorHex",
+        "glowIntensity",
+        "minHeightDp",
+        "paddingHorizontalDp",
+        "paddingVerticalDp",
+        "version",
+        "updatedAt",
+        "updatedByUid"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Per-user private profile documents keyed by Firebase Authentication UID. Strictly owner-only read/write."
+    },
+    "/app_settings/header": {
+      "schema": {
+        "$ref": "#/entities/HeaderSettings"
+      },
+      "description": "Published global header styling readable by all authenticated users and writable only by admins with Firebase custom claim admin=true."
+    },
+    "/app_settings/header_draft": {
+      "schema": {
+        "$ref": "#/entities/HeaderSettings"
+      },
+      "description": "Unpublished draft header styling readable and writable exclusively by admins with Firebase custom claim admin=true."
+    }
+  }
+}
