@@ -59,7 +59,7 @@ val AmiriFontFamily =
   )
 
 fun resolveArabicFontFamily(fontKey: String): FontFamily =
-  when (fontKey.lowercase()) {
+  when (fontKey.lowercase(java.util.Locale.US)) {
     "tajawal" -> TajawalFontFamily
     "almarai" -> AlmaraiFontFamily
     "changa" -> ChangaFontFamily

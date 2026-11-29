@@ -29,9 +29,15 @@ object HeaderImageStyleExtractor {
   ): Result<ExtractedImageDesign> =
     runCatching {
       val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      context.contentResolver.openInputStream(uri)?.use { stream ->
+      val boundsStream =
+        context.contentResolver.openInputStream(uri) ?: error("تعذر قراءة الصورة المختارة.")
+      boundsStream.use { stream ->
         BitmapFactory.decodeStream(stream, null, boundsOptions)
-      } ?: error("تعذر قراءة الصورة المختارة.")
+      }
+
+      if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
+        error("الملف المختار ليس صورة صالحة.")
+      }
 
       val maxSide = max(boundsOptions.outWidth, boundsOptions.outHeight).coerceAtLeast(1)
       var sampleSize = 1
@@ -166,19 +172,19 @@ object HeaderImageStyleExtractor {
     val avgG = (sumG / safeTotal).toInt()
     val avgB = (sumB / safeTotal).toInt()
 
-    val lR = (leftR / max(1, leftCount)).toInt()
-    val lG = (leftG / max(1, leftCount)).toInt()
-    val lB = (leftB / max(1, leftCount)).toInt()
-    val rR = (rightR / max(1, rightCount)).toInt()
-    val rG = (rightG / max(1, rightCount)).toInt()
-    val rB = (rightB / max(1, rightCount)).toInt()
+    val lR = if (leftCount > 0) (leftR / leftCount).toInt() else avgR
+    val lG = if (leftCount > 0) (leftG / leftCount).toInt() else avgG
+    val lB = if (leftCount > 0) (leftB / leftCount).toInt() else avgB
+    val rR = if (rightCount > 0) (rightR / rightCount).toInt() else avgR
+    val rG = if (rightCount > 0) (rightG / rightCount).toInt() else avgG
+    val rB = if (rightCount > 0) (rightB / rightCount).toInt() else avgB
 
-    val tR = (topR / max(1, topCount)).toInt()
-    val tG = (topG / max(1, topCount)).toInt()
-    val tB = (topB / max(1, topCount)).toInt()
-    val bR = (bottomR / max(1, bottomCount)).toInt()
-    val bG = (bottomG / max(1, bottomCount)).toInt()
-    val bB = (bottomB / max(1, bottomCount)).toInt()
+    val tR = if (topCount > 0) (topR / topCount).toInt() else avgR
+    val tG = if (topCount > 0) (topG / topCount).toInt() else avgG
+    val tB = if (topCount > 0) (topB / topCount).toInt() else avgB
+    val bR = if (bottomCount > 0) (bottomR / bottomCount).toInt() else avgR
+    val bG = if (bottomCount > 0) (bottomG / bottomCount).toInt() else avgG
+    val bB = if (bottomCount > 0) (bottomB / bottomCount).toInt() else avgB
 
     val horizDist = colorDistance(lR, lG, lB, rR, rG, rB)
     val vertDist = colorDistance(tR, tG, tB, bR, bG, bB)

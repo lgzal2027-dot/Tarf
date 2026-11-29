@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +87,12 @@ fun AdminHeaderStudioModal(
   onResetToDefault: () -> Unit,
   onRevertUnpublished: () -> Unit,
 ) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val currentIsBusy by rememberUpdatedState(uiState.isBusy)
+  val sheetState =
+    rememberModalBottomSheetState(
+      skipPartiallyExpanded = true,
+      confirmValueChange = { !currentIsBusy },
+    )
   var activeTab by remember { mutableStateOf(HeaderStudioTab.PRESETS) }
 
   // Zero-permission Android Photo Picker (Google Play compliant)
@@ -109,7 +115,7 @@ fun AdminHeaderStudioModal(
     )
 
   ModalBottomSheet(
-    onDismissRequest = onDismiss,
+    onDismissRequest = { if (!uiState.isBusy) onDismiss() },
     sheetState = sheetState,
     containerColor = MidnightBottom,
     contentColor = Color.White,
@@ -151,6 +157,7 @@ fun AdminHeaderStudioModal(
         }
         IconButton(
           onClick = onDismiss,
+          enabled = !uiState.isBusy,
           modifier = Modifier.testTag("close_header_studio_button"),
         ) {
           Icon(

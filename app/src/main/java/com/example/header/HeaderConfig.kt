@@ -108,37 +108,37 @@ data class HeaderConfig(
   fun sanitized(): HeaderConfig {
     val cleanTitle = titleText.trim().ifEmpty { DEFAULT_TITLE }.take(MAX_TITLE_LENGTH)
     val cleanPreset =
-      presetId.trim().lowercase().takeIf { PRESET_REGEX.matches(it) } ?: "glass"
+      presetId.trim().lowercase(java.util.Locale.US).takeIf { PRESET_REGEX.matches(it) } ?: "glass"
     return copy(
       titleText = cleanTitle,
       presetId = cleanPreset,
       fontFamily = HeaderFontOption.fromKey(fontFamily).key,
       fontWeight = fontWeight.coerceIn(400, 900),
-      fontSizeSp = fontSizeSp.coerceIn(14f, 28f),
+      fontSizeSp = fontSizeSp.coerceFiniteIn(14f, 28f, Default.fontSizeSp),
       textColorHex = normalizeHexColor(textColorHex, "#FFFFFF"),
-      textAlpha = textAlpha.coerceIn(0.2f, 1.0f),
+      textAlpha = textAlpha.coerceFiniteIn(0.2f, 1.0f, Default.textAlpha),
       textShadowColorHex = normalizeHexColor(textShadowColorHex, "#000000"),
-      textShadowBlur = textShadowBlur.coerceIn(0f, 24f),
-      textShadowOffsetX = textShadowOffsetX.coerceIn(-12f, 12f),
-      textShadowOffsetY = textShadowOffsetY.coerceIn(-12f, 12f),
+      textShadowBlur = textShadowBlur.coerceFiniteIn(0f, 24f, Default.textShadowBlur),
+      textShadowOffsetX = textShadowOffsetX.coerceFiniteIn(-12f, 12f, Default.textShadowOffsetX),
+      textShadowOffsetY = textShadowOffsetY.coerceFiniteIn(-12f, 12f, Default.textShadowOffsetY),
       textStrokeColorHex = normalizeHexColor(textStrokeColorHex, "#00E5FF"),
-      textStrokeWidth = textStrokeWidth.coerceIn(0f, 6f),
-      textLetterSpacing = textLetterSpacing.coerceIn(-1f, 6f),
+      textStrokeWidth = textStrokeWidth.coerceFiniteIn(0f, 6f, Default.textStrokeWidth),
+      textLetterSpacing = textLetterSpacing.coerceFiniteIn(-1f, 6f, Default.textLetterSpacing),
       titleAlignment = HeaderTitleAlignment.fromKey(titleAlignment).key,
       backgroundColorHex = normalizeHexColor(backgroundColorHex, "#151A2E"),
       gradientStartHex = normalizeHexColor(gradientStartHex, "#1D1340"),
       gradientEndHex = normalizeHexColor(gradientEndHex, "#0B253C"),
       gradientDirection = HeaderGradientDirection.fromKey(gradientDirection).key,
-      backgroundAlpha = backgroundAlpha.coerceIn(0.1f, 1.0f),
-      cornerRadiusDp = cornerRadiusDp.coerceIn(0f, 32f),
+      backgroundAlpha = backgroundAlpha.coerceFiniteIn(0.1f, 1.0f, Default.backgroundAlpha),
+      cornerRadiusDp = cornerRadiusDp.coerceFiniteIn(0f, 32f, Default.cornerRadiusDp),
       borderColorHex = normalizeHexColor(borderColorHex, "#33426E"),
-      borderWidthDp = borderWidthDp.coerceIn(0f, 6f),
-      elevationDp = elevationDp.coerceIn(0f, 28f),
+      borderWidthDp = borderWidthDp.coerceFiniteIn(0f, 6f, Default.borderWidthDp),
+      elevationDp = elevationDp.coerceFiniteIn(0f, 28f, Default.elevationDp),
       glowColorHex = normalizeHexColor(glowColorHex, "#000000"),
-      glowIntensity = glowIntensity.coerceIn(0f, 1.0f),
-      minHeightDp = minHeightDp.coerceIn(52f, 108f),
-      paddingHorizontalDp = paddingHorizontalDp.coerceIn(8f, 28f),
-      paddingVerticalDp = paddingVerticalDp.coerceIn(6f, 24f),
+      glowIntensity = glowIntensity.coerceFiniteIn(0f, 1.0f, Default.glowIntensity),
+      minHeightDp = minHeightDp.coerceFiniteIn(52f, 108f, Default.minHeightDp),
+      paddingHorizontalDp = paddingHorizontalDp.coerceFiniteIn(8f, 28f, Default.paddingHorizontalDp),
+      paddingVerticalDp = paddingVerticalDp.coerceFiniteIn(6f, 24f, Default.paddingVerticalDp),
       version = version.coerceIn(1, 1_000_000),
     )
   }
@@ -203,9 +203,13 @@ data class HeaderConfig(
     fun isValidHexColor(raw: String): Boolean = HEX_COLOR_REGEX.matches(raw.trim())
 
     fun normalizeHexColor(raw: String, fallback: String): String {
-      val cleaned = raw.trim().let { if (it.startsWith("#")) it else "#$it" }.uppercase()
+      val cleaned =
+        raw.trim().let { if (it.startsWith("#")) it else "#$it" }.uppercase(java.util.Locale.US)
       return if (HEX_COLOR_REGEX.matches(cleaned)) cleaned else fallback
     }
+
+    private fun Float.coerceFiniteIn(min: Float, max: Float, fallback: Float): Float =
+      if (isFinite()) coerceIn(min, max) else fallback
 
     fun parseColorOr(hex: String, fallback: Color): Color {
       val normalized = normalizeHexColor(hex, "")

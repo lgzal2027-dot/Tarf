@@ -30,7 +30,9 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -59,7 +61,12 @@ fun AccountAuthModal(
   onClearMessages: () -> Unit = {},
   onSignOut: (Context) -> Unit,
 ) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val currentIsBusy by rememberUpdatedState(uiState.isAuthBusy)
+  val sheetState =
+    rememberModalBottomSheetState(
+      skipPartiallyExpanded = true,
+      confirmValueChange = { !currentIsBusy },
+    )
   val context = LocalContext.current
   val activity = remember(context) { context.findActivity() }
   val fieldColors =
@@ -77,7 +84,7 @@ fun AccountAuthModal(
     )
 
   ModalBottomSheet(
-    onDismissRequest = onDismiss,
+    onDismissRequest = { if (!uiState.isAuthBusy) onDismiss() },
     sheetState = sheetState,
     containerColor = MidnightBottom,
     contentColor = Color.White,
@@ -120,6 +127,7 @@ fun AccountAuthModal(
         }
         IconButton(
           onClick = onDismiss,
+          enabled = !uiState.isAuthBusy,
           modifier = Modifier.testTag("close_account_modal"),
         ) {
           Icon(

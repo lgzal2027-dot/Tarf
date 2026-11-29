@@ -370,4 +370,28 @@ class HeaderSettingsViewModelTest {
     assertNull(adminVm.uiState.value.statusMessage)
     assertEquals("مسودة مؤقتة", adminVm.uiState.value.draftHeader.titleText)
   }
+
+  @Test
+  fun header_config_sanitizes_non_finite_floats_and_narrow_images_preserve_color() {
+    val broken =
+      HeaderConfig.Default.copy(
+        fontSizeSp = Float.NaN,
+        backgroundAlpha = Float.POSITIVE_INFINITY,
+        cornerRadiusDp = Float.NEGATIVE_INFINITY,
+      ).sanitized()
+    assertEquals(HeaderConfig.Default.fontSizeSp, broken.fontSizeSp)
+    assertEquals(HeaderConfig.Default.backgroundAlpha, broken.backgroundAlpha)
+    assertEquals(HeaderConfig.Default.cornerRadiusDp, broken.cornerRadiusDp)
+
+    val singlePixel = intArrayOf(0xFF336699.toInt())
+    val extracted =
+      HeaderImageStyleExtractor.extractFromPixels(
+        pixels = singlePixel,
+        width = 1,
+        height = 1,
+        currentConfig = HeaderConfig.Default,
+      )
+    assertFalse("Single uniform pixel should not fabricate a black gradient", extracted.config.useGradient)
+    assertEquals("#336699", extracted.config.backgroundColorHex)
+  }
 }

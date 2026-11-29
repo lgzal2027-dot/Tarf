@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -44,6 +45,7 @@ data class MainUiState(
   val isSubmittingAd: Boolean = false,
   val isDeletingAd: Boolean = false,
   val registerSubmitError: String? = null,
+  val isLoadingChat: Boolean = false,
   val isSendingMessage: Boolean = false,
   val chatErrorMessage: String? = null,
   val feedErrorMessage: String? = null,
@@ -90,6 +92,7 @@ class MainViewModel(
   private val _uiState = MutableStateFlow(MainUiState())
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
+  private var loadAdsJob: Job? = null
   private var chatPollingJob: Job? = null
 
   init {
@@ -108,6 +111,7 @@ class MainViewModel(
           favoriteAdIds = emptySet(),
           chatMessagesByAdId = emptyMap(),
           selectedChatAd = null,
+          isLoadingChat = false,
           chatErrorMessage = null,
           isDeletingAd = false,
           isRegisterModalOpen = false,
@@ -120,6 +124,10 @@ class MainViewModel(
 
     _uiState.update { it.copy(currentUserUid = uid) }
     loadFavorites(uid)
+    val state = _uiState.value
+    if (state.ads.isEmpty() && state.feedErrorMessage != null && !state.isLoadingAds) {
+      loadAds(isPullRefresh = false)
+    }
   }
 
   fun loadAds(
@@ -127,51 +135,58 @@ class MainViewModel(
     onComplete: (() -> Unit)? = null,
   ) {
     if (isPullRefresh && _uiState.value.isRefreshing) return
-    viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          isLoadingAds = if (isPullRefresh) it.isLoadingAds else true,
-          isRefreshing = isPullRefresh,
-          feedErrorMessage = if (!isPullRefresh) null else it.feedErrorMessage,
-        )
-      }
+    loadAdsJob?.cancel()
+    loadAdsJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            isLoadingAds = if (isPullRefresh) it.isLoadingAds else true,
+            isRefreshing = isPullRefresh,
+            feedErrorMessage = if (!isPullRefresh) null else it.feedErrorMessage,
+          )
+        }
 
-      val result = repository.fetchAds()
-      result
-        .onSuccess { fetchedAds ->
-          val formattedTime =
-            runCatching {
-              SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
-            }.getOrDefault("الآن")
-          _uiState.update { state ->
-            val updatedConnect =
-              state.selectedAdForConnect?.let { openAd ->
-                fetchedAds.firstOrNull { it.id == openAd.id }
-              }
-            state.copy(
-              ads = fetchedAds,
-              isLoadingAds = false,
-              isRefreshing = false,
-              feedErrorMessage = null,
-              lastUpdatedLabel = formattedTime,
-              selectedAdForConnect = updatedConnect,
-            )
+        val result = withContext(ioDispatcher) { repository.fetchAds() }
+        result
+          .onSuccess { fetchedAds ->
+            val formattedTime =
+              runCatching {
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+              }.getOrDefault("الآن")
+            _uiState.update { state ->
+              val updatedConnect =
+                state.selectedAdForConnect?.let { openAd ->
+                  fetchedAds.firstOrNull { it.id == openAd.id }
+                }
+              val updatedChat =
+                state.selectedChatAd?.let { openChat ->
+                  fetchedAds.firstOrNull { it.id == openChat.id } ?: openChat
+                }
+              state.copy(
+                ads = fetchedAds,
+                isLoadingAds = false,
+                isRefreshing = false,
+                feedErrorMessage = null,
+                lastUpdatedLabel = formattedTime,
+                selectedAdForConnect = updatedConnect,
+                selectedChatAd = updatedChat,
+              )
+            }
+            _uiState.value.currentUserUid?.let { loadFavorites(it) }
+            onComplete?.invoke()
           }
-          _uiState.value.currentUserUid?.let { loadFavorites(it) }
-          onComplete?.invoke()
-        }
-        .onFailure { error ->
-          val msg = error.message?.takeIf { it.isNotBlank() } ?: "تعذر تحميل البطاقات حالياً."
-          _uiState.update { state ->
-            state.copy(
-              isLoadingAds = false,
-              isRefreshing = false,
-              feedErrorMessage = msg,
-              errorMessage = if (isPullRefresh || state.ads.isNotEmpty()) msg else state.errorMessage,
-            )
+          .onFailure { error ->
+            val msg = error.message?.takeIf { it.isNotBlank() } ?: "تعذر تحميل البطاقات حالياً."
+            _uiState.update { state ->
+              state.copy(
+                isLoadingAds = false,
+                isRefreshing = false,
+                feedErrorMessage = msg,
+                errorMessage = if (isPullRefresh || state.ads.isNotEmpty()) msg else state.errorMessage,
+              )
+            }
           }
-        }
-    }
+      }
   }
 
   fun refreshFeed(onComplete: (() -> Unit)? = null) {
@@ -363,6 +378,7 @@ class MainViewModel(
       state.copy(
         selectedChatAd = ad,
         selectedAdForConnect = null,
+        isLoadingChat = state.chatMessagesByAdId[ad.id].isNullOrEmpty(),
         chatErrorMessage = null,
       )
     }
@@ -371,7 +387,13 @@ class MainViewModel(
 
   fun closeChatModal() {
     stopChatPolling()
-    _uiState.update { it.copy(selectedChatAd = null, chatErrorMessage = null) }
+    _uiState.update {
+      it.copy(
+        selectedChatAd = null,
+        isLoadingChat = false,
+        chatErrorMessage = null,
+      )
+    }
   }
 
   private fun startChatPolling(ad: AdvertiserAd, currentUid: String) {
@@ -379,18 +401,41 @@ class MainViewModel(
     chatPollingJob =
       viewModelScope.launch {
         while (isActive) {
-          val result = repository.fetchChatMessages(ad.id, currentUid, ad.ownerUid)
-          result.onSuccess { fetched ->
-            if (_uiState.value.currentUserUid == currentUid &&
-              _uiState.value.selectedChatAd?.id == ad.id
-            ) {
-              _uiState.update { state ->
-                state.copy(
-                  chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to fetched),
-                )
+          val result = withContext(ioDispatcher) { repository.fetchChatMessages(ad.id, currentUid, ad.ownerUid) }
+          result
+            .onSuccess { fetched ->
+              if (_uiState.value.currentUserUid == currentUid &&
+                _uiState.value.selectedChatAd?.id == ad.id
+              ) {
+                _uiState.update { state ->
+                  val existing = state.chatMessagesByAdId[ad.id].orEmpty()
+                  val merged =
+                    if (state.isSendingMessage) {
+                      val fetchedIds = fetched.mapTo(HashSet()) { it.id }
+                      fetched + existing.filter { it.id !in fetchedIds }
+                    } else {
+                      fetched
+                    }
+                  state.copy(
+                    chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to merged),
+                    isLoadingChat = false,
+                  )
+                }
               }
             }
-          }
+            .onFailure { error ->
+              if (_uiState.value.currentUserUid == currentUid &&
+                _uiState.value.selectedChatAd?.id == ad.id
+              ) {
+                _uiState.update { state ->
+                  state.copy(
+                    isLoadingChat = false,
+                    chatErrorMessage =
+                      state.chatErrorMessage ?: error.message ?: "تعذر تحميل رسائل المحادثة.",
+                  )
+                }
+              }
+            }
           try {
             delay(chatPollIntervalMs)
           } catch (_: CancellationException) {
@@ -639,6 +684,7 @@ class MainViewModel(
   }
 
   override fun onCleared() {
+    loadAdsJob?.cancel()
     stopChatPolling()
     super.onCleared()
   }

@@ -149,6 +149,9 @@ class HeaderSettingsViewModel(
       draftResult.fold(
         onSuccess = { remoteDraft ->
           _uiState.update { state ->
+            if (!state.isStudioOpen) {
+              return@update state.copy(isBusy = false)
+            }
             val loadedDraft = remoteDraft ?: state.publishedHeader
             state.copy(
               draftHeader = loadedDraft,
@@ -165,6 +168,9 @@ class HeaderSettingsViewModel(
         },
         onFailure = { error ->
           _uiState.update { state ->
+            if (!state.isStudioOpen) {
+              return@update state.copy(isBusy = false)
+            }
             state.copy(
               draftHeader = state.publishedHeader,
               isBusy = false,
@@ -187,7 +193,7 @@ class HeaderSettingsViewModel(
   }
 
   fun applyPreset(presetId: String) {
-    if (!_uiState.value.isAdmin) return
+    if (!_uiState.value.isAdmin || _uiState.value.isBusy) return
     val spec = HeaderPresets.findById(presetId) ?: return
     _uiState.update { state ->
       val next = spec.build(state.draftHeader.titleText).copy(version = state.draftHeader.version)
@@ -200,7 +206,7 @@ class HeaderSettingsViewModel(
   }
 
   fun updateDraft(transform: (HeaderConfig) -> HeaderConfig) {
-    if (!_uiState.value.isAdmin) return
+    if (!_uiState.value.isAdmin || _uiState.value.isBusy) return
     _uiState.update { state ->
       state.copy(
         draftHeader = transform(state.draftHeader),

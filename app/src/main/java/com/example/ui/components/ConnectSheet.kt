@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +74,12 @@ fun ConnectSheet(
   onEditClick: (AdvertiserAd) -> Unit,
   onDeleteClick: (AdvertiserAd) -> Unit,
 ) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val currentIsDeleting by rememberUpdatedState(isDeleting)
+  val sheetState =
+    rememberModalBottomSheetState(
+      skipPartiallyExpanded = true,
+      confirmValueChange = { !currentIsDeleting },
+    )
   var showDeleteConfirm by remember(ad.id) { mutableStateOf(false) }
 
   ModalBottomSheet(
@@ -96,20 +103,21 @@ fun ConnectSheet(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          if (!ad.customPhotoUri.isNullOrBlank()) {
-            AsyncImage(
-              model = ad.customPhotoUri,
-              contentDescription = "صورة ${ad.name}",
-              contentScale = ContentScale.Crop,
-              modifier = Modifier.size(52.dp).clip(CircleShape),
-            )
-          } else {
+          Box(modifier = Modifier.size(52.dp).clip(CircleShape)) {
             AdvertiserAvatarPlaceholder(
               name = ad.name,
               glowTheme = ad.glowTheme,
               compact = true,
-              modifier = Modifier.size(52.dp).clip(CircleShape),
+              modifier = Modifier.size(52.dp),
             )
+            if (!ad.customPhotoUri.isNullOrBlank()) {
+              AsyncImage(
+                model = ad.customPhotoUri,
+                contentDescription = "صورة ${ad.name}",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(52.dp),
+              )
+            }
           }
           Spacer(modifier = Modifier.width(12.dp))
           Column {
@@ -144,7 +152,7 @@ fun ConnectSheet(
             }
           }
         }
-        IconButton(onClick = onDismiss) {
+        IconButton(onClick = onDismiss, enabled = !isDeleting) {
           Icon(
             imageVector = Icons.Filled.Close,
             contentDescription = "إغلاق",

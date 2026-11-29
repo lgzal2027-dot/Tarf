@@ -562,4 +562,54 @@ class MainViewModelTest {
 
     vm.closeChatModal()
   }
+
+  @Test
+  fun whatsapp_link_validation_rejects_non_whatsapp_and_malformed_urls() {
+    assertNull(buildWhatsAppLink("https://evil.example/phish", "+966"))
+    assertNull(buildWhatsAppLink("https://wa.me/123 456", "+966"))
+    assertNull(buildWhatsAppLink("https://", "+966"))
+    assertEquals(
+      "https://wa.me/966501234567",
+      buildWhatsAppLink("https://wa.me/966501234567", "+966")?.url,
+    )
+    assertEquals(
+      "https://api.whatsapp.com/send?phone=966501234567",
+      buildWhatsAppLink("https://api.whatsapp.com/send?phone=966501234567", "+966")?.url,
+    )
+  }
+
+  @Test
+  fun chat_fetch_error_surfaces_in_chat_error_message_and_clears_loading() {
+    val repo =
+      object : AdsCloudRepository by FakeAdsCloudRepository(sampleRemoteAds) {
+        override suspend fun fetchChatMessages(
+          adId: String,
+          currentUid: String,
+          otherUid: String,
+        ): Result<List<ChatMessageItem>> = Result.failure(IOException("تعذر جلب الرسائل"))
+      }
+    val vm = MainViewModel(repository = repo, ioDispatcher = testDispatcher, chatPollIntervalMs = 60_000L)
+    vm.onUserSessionChanged("uid_tester")
+
+    vm.openChatModal(sampleRemoteAds.first())
+    assertFalse(vm.uiState.value.isLoadingChat)
+    assertEquals("تعذر جلب الرسائل", vm.uiState.value.chatErrorMessage)
+    vm.closeChatModal()
+  }
+
+  @Test
+  fun feed_auto_retries_after_sign_in_when_initial_fetch_failed() {
+    val repo = FakeAdsCloudRepository(sampleRemoteAds).apply {
+      failFetchAds = IOException("فشل التحقق من المصادقة (401)")
+    }
+    val vm = MainViewModel(repository = repo, ioDispatcher = testDispatcher)
+    assertTrue(vm.uiState.value.ads.isEmpty())
+    assertNotNull(vm.uiState.value.feedErrorMessage)
+
+    // Once user signs in and server accepts authenticated fetch, feed recovers automatically
+    repo.failFetchAds = null
+    vm.onUserSessionChanged("uid_signed_in")
+    assertNull(vm.uiState.value.feedErrorMessage)
+    assertEquals(2, vm.uiState.value.ads.size)
+  }
 }

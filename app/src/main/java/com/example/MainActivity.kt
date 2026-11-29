@@ -187,11 +187,18 @@ fun TaarufMainScreen(
   }
 
   val openSocialLink: (SocialLink) -> Unit = { link ->
-    runCatching {
-      uriHandler.openUri(link.url)
-    }.onFailure {
+    val safeUrl = com.example.model.normalizeExternalUrl(link.url)
+    if (safeUrl == null) {
       scope.launch {
-        snackbarHostState.showSnackbar("تعذر فتح رابط ${link.platform.displayNameAr}")
+        snackbarHostState.showSnackbar("رابط ${link.platform.displayNameAr} غير صالح")
+      }
+    } else {
+      runCatching {
+        uriHandler.openUri(safeUrl)
+      }.onFailure {
+        scope.launch {
+          snackbarHostState.showSnackbar("تعذر فتح رابط ${link.platform.displayNameAr}")
+        }
       }
     }
   }
@@ -423,6 +430,7 @@ fun TaarufMainScreen(
     DirectChatModal(
       ad = chatAd,
       messages = uiState.chatMessagesByAdId[chatAd.id].orEmpty(),
+      isLoading = uiState.isLoadingChat,
       isSending = uiState.isSendingMessage,
       errorMessage = uiState.chatErrorMessage,
       onClearError = viewModel::clearChatError,

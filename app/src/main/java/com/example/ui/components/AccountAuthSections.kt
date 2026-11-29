@@ -512,6 +512,14 @@ internal fun SignedInAccountContent(
       }
     }
 
+    if (profileState is UserProfileUiState.Error) {
+      StatusBanner(
+        text = profileState.message,
+        isError = true,
+        testTag = "profile_error_banner",
+      )
+    }
+
     if (session.isAdmin) {
       Row(
         modifier =

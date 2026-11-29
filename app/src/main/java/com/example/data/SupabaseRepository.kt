@@ -7,7 +7,9 @@ import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
 import com.example.model.SocialLink
 import com.example.model.SocialPlatform
+import com.example.model.normalizeExternalUrl
 import com.example.ui.ChatMessageItem
+import java.util.Locale
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -103,10 +105,15 @@ class SupabaseAdsRepository(
   private val signedUrlCache = ConcurrentHashMap<String, CachedSignedUrl>()
 
   private val normalizedBaseUrl: String
-    get() = supabaseUrl.trim().trimEnd('/')
+    get() =
+      supabaseUrl
+        .trim()
+        .trim('"', '\'')
+        .trim()
+        .trimEnd('/')
 
   private val normalizedAnonKey: String
-    get() = supabaseAnonKey.trim()
+    get() = supabaseAnonKey.trim().trim('"', '\'').trim()
 
   private class SupabaseHttpException(
     val httpCode: Int,
@@ -124,7 +131,9 @@ class SupabaseAdsRepository(
         "إعدادات الخادم غير مكتملة (SUPABASE_URL / SUPABASE_ANON_KEY). يرجى ضبطهما من لوحة Secrets.",
       )
     }
-    return normalizedBaseUrl.toHttpUrlOrNull()
+    val candidateUrl =
+      if ("://" in normalizedBaseUrl) normalizedBaseUrl else "https://$normalizedBaseUrl"
+    return candidateUrl.toHttpUrlOrNull()
       ?: throw IllegalStateException("رابط الخادم SUPABASE_URL غير صالح.")
   }
 
@@ -191,6 +200,21 @@ class SupabaseAdsRepository(
       }
     } catch (e: SupabaseHttpException) {
       throw e
+    } catch (e: java.net.UnknownHostException) {
+      throw IOException(
+        "تعذر العثور على عنوان الخادم (DNS). تحقق من الإنترنت ومن صحة SUPABASE_URL.",
+        e,
+      )
+    } catch (e: java.net.SocketTimeoutException) {
+      throw IOException(
+        "انتهت مهلة الاتصال بالخادم. تحقق من الشبكة أو من أن مشروع Supabase نشط (غير متوقف).",
+        e,
+      )
+    } catch (e: javax.net.ssl.SSLException) {
+      throw IOException(
+        "فشل الاتصال الآمن (SSL/TLS) بالخادم. تحقق من التاريخ والوقت في الجهاز ومن صحة الرابط.",
+        e,
+      )
     } catch (e: Exception) {
       throw IOException("تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت والمحاولة مجدداً.", e)
     }
@@ -258,10 +282,29 @@ class SupabaseAdsRepository(
             executeRequest(request)
           } catch (e: SupabaseHttpException) {
             if (e.httpCode == 401 && hasSignedInUser && initialToken != anonToken) {
-              effectiveToken = anonToken
-              val fallbackRequest =
-                Request.Builder().url(url).get().applySupabaseHeaders(anonToken).build()
-              executeRequest(fallbackRequest)
+              val refreshedToken = resolveBearerToken(requireAuth = false, forceRefresh = true)
+              if (!refreshedToken.isNullOrBlank() && refreshedToken != initialToken) {
+                try {
+                  effectiveToken = refreshedToken
+                  val refreshedRequest =
+                    Request.Builder().url(url).get().applySupabaseHeaders(refreshedToken).build()
+                  executeRequest(refreshedRequest)
+                } catch (retryErr: SupabaseHttpException) {
+                  if (retryErr.httpCode == 401 && refreshedToken != anonToken) {
+                    effectiveToken = anonToken
+                    val fallbackRequest =
+                      Request.Builder().url(url).get().applySupabaseHeaders(anonToken).build()
+                    executeRequest(fallbackRequest)
+                  } else {
+                    throw retryErr
+                  }
+                }
+              } else {
+                effectiveToken = anonToken
+                val fallbackRequest =
+                  Request.Builder().url(url).get().applySupabaseHeaders(anonToken).build()
+                executeRequest(fallbackRequest)
+              }
             } else {
               throw e
             }
@@ -763,60 +806,64 @@ class SupabaseAdsRepository(
         }
 
     if (pathsToSign.isNotEmpty()) {
-      runCatching {
-        val baseUrl = requireBaseHttpUrl()
+      val baseUrl = runCatching { requireBaseHttpUrl() }.getOrNull()
+      if (baseUrl != null) {
         val url =
           baseUrl
             .newBuilder()
             .addPathSegments("storage/v1/object/sign")
             .addPathSegment(STORAGE_BUCKET)
             .build()
-
-        val payload =
-          JSONObject().apply {
-            put("expiresIn", SIGNED_URL_EXPIRES_SECONDS)
-            put(
-              "paths",
-              JSONArray().apply {
-                pathsToSign.forEach { put(it) }
-              },
-            )
-          }
-
-        val payloadStr = payload.toString()
         val anonToken = anonFallbackBearerToken()
-        val body =
-          try {
-            val request =
-              Request.Builder()
-                .url(url)
-                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                .applySupabaseHeaders(bearerToken)
-                .build()
-            executeRequest(request)
-          } catch (e: SupabaseHttpException) {
-            if (e.httpCode == 401 && bearerToken != anonToken) {
-              val fallbackRequest =
-                Request.Builder()
-                  .url(url)
-                  .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                  .applySupabaseHeaders(anonToken)
-                  .build()
-              executeRequest(fallbackRequest)
-            } else {
-              throw e
-            }
-          }
-        val arr = JSONArray(body)
         val expiresAt = now + SIGNED_URL_CACHE_TTL_MS
-        for (i in 0 until arr.length()) {
-          val obj = arr.optJSONObject(i) ?: continue
-          val path = obj.optCleanString("path")
-          val rawSigned =
-            obj.optCleanString("signedURL").ifBlank { obj.optCleanString("signedUrl") }
-          if (path.isNotEmpty() && rawSigned.isNotEmpty()) {
-            val fullSignedUrl = resolveFullSignedUrl(rawSigned)
-            signedUrlCache[path] = CachedSignedUrl(fullSignedUrl, expiresAt)
+
+        pathsToSign.chunked(50).forEach { batch ->
+          runCatching {
+            val payload =
+              JSONObject().apply {
+                put("expiresIn", SIGNED_URL_EXPIRES_SECONDS)
+                put(
+                  "paths",
+                  JSONArray().apply {
+                    batch.forEach { put(it) }
+                  },
+                )
+              }
+
+            val payloadStr = payload.toString()
+            val body =
+              try {
+                val request =
+                  Request.Builder()
+                    .url(url)
+                    .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                    .applySupabaseHeaders(bearerToken)
+                    .build()
+                executeRequest(request)
+              } catch (e: SupabaseHttpException) {
+                if (e.httpCode == 401 && bearerToken != anonToken) {
+                  val fallbackRequest =
+                    Request.Builder()
+                      .url(url)
+                      .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                      .applySupabaseHeaders(anonToken)
+                      .build()
+                  executeRequest(fallbackRequest)
+                } else {
+                  throw e
+                }
+              }
+            val arr = JSONArray(body)
+            for (i in 0 until arr.length()) {
+              val obj = arr.optJSONObject(i) ?: continue
+              val path = obj.optCleanString("path")
+              val rawSigned =
+                obj.optCleanString("signedURL").ifBlank { obj.optCleanString("signedUrl") }
+              if (path.isNotEmpty() && rawSigned.isNotEmpty()) {
+                val fullSignedUrl = resolveFullSignedUrl(rawSigned)
+                signedUrlCache[path] = CachedSignedUrl(fullSignedUrl, expiresAt)
+              }
+            }
           }
         }
       }
@@ -831,13 +878,15 @@ class SupabaseAdsRepository(
     }
   }
 
-  private fun resolveFullSignedUrl(rawSigned: String): String =
-    when {
+  private fun resolveFullSignedUrl(rawSigned: String): String {
+    val base = if ("://" in normalizedBaseUrl) normalizedBaseUrl else "https://$normalizedBaseUrl"
+    return when {
       rawSigned.startsWith("http://") || rawSigned.startsWith("https://") -> rawSigned
-      rawSigned.startsWith("/storage/v1/") -> "$normalizedBaseUrl$rawSigned"
-      rawSigned.startsWith("/") -> "$normalizedBaseUrl/storage/v1$rawSigned"
-      else -> "$normalizedBaseUrl/storage/v1/$rawSigned"
+      rawSigned.startsWith("/storage/v1/") -> "$base$rawSigned"
+      rawSigned.startsWith("/") -> "$base/storage/v1$rawSigned"
+      else -> "$base/storage/v1/$rawSigned"
     }
+  }
 
   private fun parseAdsArray(json: String): List<AdvertiserAd> {
     val array = JSONArray(json)
@@ -868,12 +917,12 @@ class SupabaseAdsRepository(
             for (j in 0 until linksArray.length()) {
               val linkObj = linksArray.optJSONObject(j) ?: continue
               val platformName = linkObj.optCleanString("platform")
-              val linkUrl = linkObj.optCleanString("url")
-              if (linkUrl.isEmpty()) continue
+              val rawLinkUrl = linkObj.optCleanString("url")
+              val safeUrl = normalizeExternalUrl(rawLinkUrl) ?: continue
               val platform =
                 runCatching { SocialPlatform.valueOf(platformName) }
                   .getOrDefault(SocialPlatform.OTHER)
-              add(SocialLink(platform = platform, url = linkUrl))
+              add(SocialLink(platform = platform, url = safeUrl))
             }
           }
 
@@ -930,7 +979,7 @@ class SupabaseAdsRepository(
 
   private fun isLocalPhotoUri(uriString: String?): Boolean {
     if (uriString.isNullOrBlank()) return false
-    val lower = uriString.trim().lowercase()
+    val lower = uriString.trim().lowercase(Locale.US)
     return !lower.startsWith("http://") && !lower.startsWith("https://")
   }
 

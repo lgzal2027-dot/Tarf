@@ -128,4 +128,40 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("filter_chip_favorites").performClick()
     composeTestRule.onNodeWithText("أحمد").assertIsDisplayed()
   }
+
+  @Test
+  fun `photo upload compressor and header style extractor decode real image URIs without failing on inJustDecodeBounds`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+    bitmap.eraseColor(android.graphics.Color.rgb(30, 80, 160))
+
+    val imageFile = java.io.File(context.cacheDir, "test_photo_upload.png")
+    java.io.FileOutputStream(imageFile).use { out ->
+      bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+    }
+    bitmap.recycle()
+
+    val fileUri = android.net.Uri.fromFile(imageFile)
+
+    val compressed = com.example.data.PhotoUploadCompressor.compressAndValidate(context, fileUri.toString())
+    org.junit.Assert.assertTrue(
+      "PhotoUploadCompressor failed: ${compressed.exceptionOrNull()?.message}",
+      compressed.isSuccess,
+    )
+    org.junit.Assert.assertTrue(compressed.getOrThrow().isNotEmpty())
+
+    val extracted =
+      com.example.header.HeaderImageStyleExtractor.extractFromUri(
+        context = context,
+        uri = fileUri,
+        currentConfig = com.example.header.HeaderConfig.Default,
+      )
+    org.junit.Assert.assertTrue(
+      "HeaderImageStyleExtractor failed: ${extracted.exceptionOrNull()?.message}",
+      extracted.isSuccess,
+    )
+    org.junit.Assert.assertEquals("image_inspired", extracted.getOrThrow().config.presetId)
+
+    imageFile.delete()
+  }
 }

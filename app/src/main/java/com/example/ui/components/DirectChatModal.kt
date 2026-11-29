@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +70,7 @@ import com.example.ui.theme.VibrantPink
 fun DirectChatModal(
   ad: AdvertiserAd,
   messages: List<ChatMessageItem>,
+  isLoading: Boolean = false,
   isSending: Boolean = false,
   errorMessage: String? = null,
   onClearError: () -> Unit = {},
@@ -115,29 +119,28 @@ fun DirectChatModal(
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          if (!ad.customPhotoUri.isNullOrBlank()) {
-            AsyncImage(
-              model = ad.customPhotoUri,
-              contentDescription = "صورة ${ad.name}",
-              contentScale = ContentScale.Crop,
-              alignment = Alignment.Center,
-              modifier =
-                Modifier
-                  .size(48.dp)
-                  .clip(CircleShape)
-                  .border(1.5.dp, PromoPurpleGlow, CircleShape),
-            )
-          } else {
+          Box(
+            modifier =
+              Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .border(1.5.dp, PromoPurpleGlow, CircleShape),
+          ) {
             AdvertiserAvatarPlaceholder(
               name = ad.name,
               glowTheme = ad.glowTheme,
               compact = true,
-              modifier =
-                Modifier
-                  .size(48.dp)
-                  .clip(CircleShape)
-                  .border(1.5.dp, PromoPurpleGlow, CircleShape),
+              modifier = Modifier.size(48.dp),
             )
+            if (!ad.customPhotoUri.isNullOrBlank()) {
+              AsyncImage(
+                model = ad.customPhotoUri,
+                contentDescription = "صورة ${ad.name}",
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.Center,
+                modifier = Modifier.size(48.dp),
+              )
+            }
           }
 
           Spacer(modifier = Modifier.width(12.dp))
@@ -201,7 +204,20 @@ fun DirectChatModal(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        if (messages.isEmpty()) {
+        if (isLoading && messages.isEmpty()) {
+          item(key = "loading_chat_hint") {
+            Box(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 44.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              CircularProgressIndicator(
+                color = PromoPurpleGlow,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(26.dp),
+              )
+            }
+          }
+        } else if (messages.isEmpty()) {
           item(key = "empty_chat_hint") {
             Box(
               modifier = Modifier.fillMaxWidth().padding(vertical = 44.dp),
@@ -285,6 +301,8 @@ fun DirectChatModal(
             )
           },
           singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+          keyboardActions = KeyboardActions(onSend = { submitMessage() }),
           shape = RoundedCornerShape(24.dp),
           colors =
             OutlinedTextFieldDefaults.colors(

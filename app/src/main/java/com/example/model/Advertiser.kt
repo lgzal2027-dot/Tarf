@@ -143,7 +143,12 @@ fun buildWhatsAppLink(localPhoneInput: String, dialCode: String): SocialLink? {
 
   val lower = trimmed.lowercase(Locale.US)
   if (lower.startsWith("http://") || lower.startsWith("https://")) {
-    return SocialLink(SocialPlatform.WHATSAPP, trimmed)
+    val normalized = normalizeExternalUrl(trimmed) ?: return null
+    return if (detectSocialPlatform(normalized) == SocialPlatform.WHATSAPP) {
+      SocialLink(SocialPlatform.WHATSAPP, normalized)
+    } else {
+      null
+    }
   }
 
   val normalizedInput = normalizeAsciiDigits(trimmed)

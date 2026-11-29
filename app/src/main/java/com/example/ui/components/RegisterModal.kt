@@ -49,6 +49,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,7 +108,12 @@ fun RegisterModal(
     additionalLinks: List<String>,
   ) -> Unit,
 ) {
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  val currentIsSubmitting by rememberUpdatedState(isSubmitting)
+  val sheetState =
+    rememberModalBottomSheetState(
+      skipPartiallyExpanded = true,
+      confirmValueChange = { !currentIsSubmitting },
+    )
   val isEditMode = editingAd != null
 
   val initialCountry =
@@ -146,12 +152,15 @@ fun RegisterModal(
 
   var isCountryDialogOpen by remember { mutableStateOf(false) }
   var isFrameDialogOpen by remember { mutableStateOf(false) }
-  var showNameError by remember { mutableStateOf(false) }
-  var showSocialError by remember { mutableStateOf(false) }
+  var showNameError by remember(editingAd?.id) { mutableStateOf(false) }
+  var showSocialError by remember(editingAd?.id) { mutableStateOf(false) }
+  var showInvalidLinkError by remember(editingAd?.id) { mutableStateOf(false) }
 
   val hasAtLeastOneSocial =
     buildWhatsAppLink(whatsappNumber, selectedCountry.dialCode) != null ||
       additionalLinks.any { normalizeExternalUrl(it) != null }
+  val hasInvalidAdditionalLink =
+    additionalLinks.any { it.trim().isNotEmpty() && normalizeExternalUrl(it) == null }
 
   val photoPickerLauncher =
     rememberLauncherForActivityResult(
@@ -172,7 +181,7 @@ fun RegisterModal(
     )
 
   ModalBottomSheet(
-    onDismissRequest = onDismiss,
+    onDismissRequest = { if (!isSubmitting) onDismiss() },
     sheetState = sheetState,
     containerColor = MidnightBottom,
     contentColor = Color.White,
@@ -528,6 +537,8 @@ fun RegisterModal(
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         additionalLinks.forEachIndexed { index, rawUrl ->
           val detectedPlatform = remember(rawUrl) { detectSocialPlatform(rawUrl) }
+          val isCurrentLinkInvalid =
+            showInvalidLinkError && rawUrl.trim().isNotEmpty() && normalizeExternalUrl(rawUrl) == null
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -541,6 +552,7 @@ fun RegisterModal(
                     list[index] = updated
                   }
                 if (updated.isNotBlank()) showSocialError = false
+                if (showInvalidLinkError) showInvalidLinkError = false
                 if (submitError != null) onClearSubmitError()
               },
               label = {
@@ -559,6 +571,13 @@ fun RegisterModal(
                   color = Color.White.copy(alpha = 0.38f),
                 )
               },
+              isError = isCurrentLinkInvalid,
+              supportingText =
+                if (isCurrentLinkInvalid) {
+                  { Text("أدخل رابطاً صالحاً مثل instagram.com/username", color = VibrantPink) }
+                } else {
+                  null
+                },
               leadingIcon = {
                 if (detectedPlatform != null) {
                   SocialPlatformIconButton(
@@ -649,6 +668,7 @@ fun RegisterModal(
         submitError?.takeIf { it.isNotBlank() }
           ?: when {
             showNameError -> "يرجى إدخال الاسم المعروض أولاً."
+            showInvalidLinkError -> "أحد الروابط المدخلة غير صالح. يرجى تصحيحه أو حذفه."
             showSocialError -> "يرجى إدخال رقم واتساب أو رابط موقع واحد على الأقل."
             else -> null
           }
@@ -683,10 +703,12 @@ fun RegisterModal(
             .clickable(enabled = !isSubmitting, role = Role.Button) {
               onClearSubmitError()
               val nameInvalid = name.isBlank()
+              val invalidLink = hasInvalidAdditionalLink
               val socialInvalid = !hasAtLeastOneSocial
               showNameError = nameInvalid
+              showInvalidLinkError = invalidLink
               showSocialError = socialInvalid
-              if (!nameInvalid && !socialInvalid) {
+              if (!nameInvalid && !invalidLink && !socialInvalid) {
                 onSubmit(
                   editingAd?.id,
                   name,

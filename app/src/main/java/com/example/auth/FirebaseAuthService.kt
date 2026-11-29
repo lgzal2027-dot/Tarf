@@ -1,5 +1,6 @@
 package com.example.auth
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.util.Log
@@ -8,7 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -142,7 +143,9 @@ class FirebaseAuthService : AuthService {
         } else {
           trySend(user.toSession(cachedAdminClaimFor(user.uid)))
           launch {
-            val verifiedSession = resolveSessionWithClaims(user, forceRefresh = false)
+            val verifiedSession =
+              runCatching { resolveSessionWithClaims(user, forceRefresh = true) }
+                .getOrElse { resolveSessionWithClaims(user, forceRefresh = false) }
             if (stateAuth.currentUser?.uid == user.uid) {
               trySend(verifiedSession)
             }
@@ -297,11 +300,16 @@ class FirebaseAuthService : AuthService {
     }
   }
 
+  @SuppressLint("DiscouragedApi")
   private suspend fun fetchInteractiveGoogleCredential(
     activity: Activity,
   ): Result<GoogleIdTokenCredential> {
     val clientId =
-      runCatching { activity.getString(R.string.default_web_client_id) }.getOrNull()
+      runCatching {
+        val resId =
+          activity.resources.getIdentifier("default_web_client_id", "string", activity.packageName)
+        if (resId != 0) activity.getString(resId) else null
+      }.getOrNull()
     if (clientId.isNullOrBlank()) {
       return Result.failure(
         IllegalStateException("إعدادات تسجيل الدخول عبر Google غير مكتملة (default_web_client_id)."),
@@ -321,6 +329,14 @@ class FirebaseAuthService : AuthService {
     } catch (e: GetCredentialCancellationException) {
       Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
       Result.failure(AuthCancelledException("تم إلغاء عملية تسجيل الدخول."))
+    } catch (e: NoCredentialException) {
+      Log.w(TAG, "No Google credentials available on device: ${e.message}", e)
+      Result.failure(
+        IllegalStateException(
+          "لا يوجد حساب Google متاح على هذا الجهاز. أضف حساب Google من الإعدادات أو سجّل الدخول بالبريد الإلكتروني.",
+          e,
+        ),
+      )
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

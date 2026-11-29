@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -24,17 +25,19 @@ internal object PhotoUploadCompressor {
     runCatching {
       val uri = Uri.parse(uriString)
       val resolver = context.contentResolver
-      val reportedMime = resolver.getType(uri)?.lowercase()?.trim()
+      val reportedMime = resolver.getType(uri)?.lowercase(Locale.US)?.trim()
       if (reportedMime != null && reportedMime !in ALLOWED_MIME_TYPES) {
         error("نوع الصورة غير مدعوم. يرجى اختيار صورة بصيغة JPG أو PNG أو WebP.")
       }
 
       val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      resolver.openInputStream(uri)?.use { stream ->
+      val boundsStream =
+        resolver.openInputStream(uri) ?: error("تعذر قراءة الصورة المختارة من الجهاز.")
+      boundsStream.use { stream ->
         BitmapFactory.decodeStream(stream, null, boundsOptions)
-      } ?: error("تعذر قراءة الصورة المختارة من الجهاز.")
+      }
 
-      val decodedMime = boundsOptions.outMimeType?.lowercase()?.trim()
+      val decodedMime = boundsOptions.outMimeType?.lowercase(Locale.US)?.trim()
       if (decodedMime == null || decodedMime !in ALLOWED_MIME_TYPES) {
         error("الملف المختار ليس صورة صالحة بصيغة JPG أو PNG أو WebP.")
       }

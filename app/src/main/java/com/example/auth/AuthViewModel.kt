@@ -79,7 +79,10 @@ class AuthViewModel(
     }
   }
 
-  private fun startProfileObservation(session: AuthUserSession) {
+  private fun startProfileObservation(
+    session: AuthUserSession,
+    skipInitialSync: Boolean = false,
+  ) {
     val uid = session.uid
     if (uid.isBlank()) return
     if (activeObservedUid == uid && activeProfileJob?.isActive == true) return
@@ -90,8 +93,10 @@ class AuthViewModel(
 
     activeProfileJob =
       viewModelScope.launch {
-        repository.syncCurrentProfile(session).onFailure { error ->
-          Log.w(TAG, "Initial profile sync warning: ${error.message}")
+        if (!skipInitialSync) {
+          repository.syncCurrentProfile(session).onFailure { error ->
+            Log.w(TAG, "Initial profile sync warning: ${error.message}")
+          }
         }
         repository.observeUserProfile(uid)
           .catch { error ->
@@ -168,16 +173,21 @@ class AuthViewModel(
                 errorMessage = null,
               )
             }
-            startProfileObservation(session)
+            startProfileObservation(session, skipInitialSync = true)
           },
           onFailure = { error ->
             if (error is AuthCancelledException) {
               _uiState.update { it.copy(isAuthBusy = false) }
             } else {
+              val activeSession = repository.currentUser
+              val msg = error.message ?: "تعذر تسجيل الدخول، يرجى المحاولة مرة أخرى."
               _uiState.update {
                 it.copy(
+                  currentUser = activeSession,
+                  profileState =
+                    if (activeSession != null) UserProfileUiState.Error(msg) else it.profileState,
                   isAuthBusy = false,
-                  errorMessage = error.message ?: "تعذر تسجيل الدخول، يرجى المحاولة مرة أخرى.",
+                  errorMessage = msg,
                 )
               }
             }
@@ -206,13 +216,18 @@ class AuthViewModel(
                 errorMessage = null,
               )
             }
-            startProfileObservation(session)
+            startProfileObservation(session, skipInitialSync = true)
           },
           onFailure = { error ->
+            val activeSession = repository.currentUser
+            val msg = error.message ?: "تعذر إنشاء الحساب، يرجى المحاولة مرة أخرى."
             _uiState.update {
               it.copy(
+                currentUser = activeSession,
+                profileState =
+                  if (activeSession != null) UserProfileUiState.Error(msg) else it.profileState,
                 isAuthBusy = false,
-                errorMessage = error.message ?: "تعذر إنشاء الحساب، يرجى المحاولة مرة أخرى.",
+                errorMessage = msg,
               )
             }
           },
@@ -240,13 +255,18 @@ class AuthViewModel(
                 errorMessage = null,
               )
             }
-            startProfileObservation(session)
+            startProfileObservation(session, skipInitialSync = true)
           },
           onFailure = { error ->
+            val activeSession = repository.currentUser
+            val msg = error.message ?: "تعذر تسجيل الدخول، يرجى التحقق من البيانات."
             _uiState.update {
               it.copy(
+                currentUser = activeSession,
+                profileState =
+                  if (activeSession != null) UserProfileUiState.Error(msg) else it.profileState,
                 isAuthBusy = false,
-                errorMessage = error.message ?: "تعذر تسجيل الدخول، يرجى التحقق من البيانات.",
+                errorMessage = msg,
               )
             }
           },

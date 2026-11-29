@@ -271,18 +271,17 @@ fun AdvertiserCard(
           .clickable(onClick = onCardClick)
           .testTag("advertiser_card_${ad.id}"),
     ) {
+      AdvertiserAvatarPlaceholder(
+        name = ad.name,
+        glowTheme = ad.glowTheme,
+        modifier = Modifier.fillMaxSize(),
+      )
       if (!ad.customPhotoUri.isNullOrBlank()) {
         AsyncImage(
           model = ad.customPhotoUri,
           contentDescription = "صورة ${ad.name}",
           contentScale = ContentScale.Crop,
           alignment = Alignment.Center,
-          modifier = Modifier.fillMaxSize(),
-        )
-      } else {
-        AdvertiserAvatarPlaceholder(
-          name = ad.name,
-          glowTheme = ad.glowTheme,
           modifier = Modifier.fillMaxSize(),
         )
       }
