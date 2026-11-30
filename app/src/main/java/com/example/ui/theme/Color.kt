@@ -64,5 +64,6 @@ val TelegramBlue = Color(0xFF229ED9)
 val FacebookBlue = Color(0xFF1877F2)
 val XBlack = Color(0xFF0F1419)
 val YouTubeRed = Color(0xFFFF0000)
+val LinkedInBlue = Color(0xFF0A66C2)
 val OtherLinkTeal = Color(0xFF0EA5E9)
 

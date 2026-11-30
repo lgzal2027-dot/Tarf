@@ -3,15 +3,16 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.admin.CardPolicyConfig
 import com.example.data.AdsCloudRepository
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.model.buildWhatsAppLink
-import com.example.model.detectSocialPlatform
-import com.example.model.normalizeExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -94,12 +96,26 @@ class MainViewModel(
 
   private var loadAdsJob: Job? = null
   private var chatPollingJob: Job? = null
+  private val submitMutex = Mutex()
+
+  private var approvedDefaultGlowTheme: CardGlowTheme = CardGlowTheme.PURPLE
+  private var approvedDefaultFrameStyle: CardFrameStyle = CardFrameStyle.GLOW
+  private var extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList()
+  private var isCurrentUserAdmin: Boolean = false
 
   init {
     loadAds(isPullRefresh = false)
   }
 
-  fun onUserSessionChanged(uid: String?) {
+  fun updateCardPolicy(policy: CardPolicyConfig) {
+    val clean = policy.sanitized()
+    approvedDefaultGlowTheme = clean.defaultGlowTheme
+    approvedDefaultFrameStyle = clean.defaultFrameStyle
+    extraAllowedPlatforms = clean.extraPlatforms
+  }
+
+  fun onUserSessionChanged(uid: String?, isAdmin: Boolean = false) {
+    isCurrentUserAdmin = isAdmin && !uid.isNullOrBlank()
     val previousUid = _uiState.value.currentUserUid
     if (previousUid == uid) return
 
@@ -552,89 +568,120 @@ class MainViewModel(
       return
     }
 
-    val links =
-      buildList {
-        buildWhatsAppLink(whatsappNumberInput, countryDialCode)?.let { add(it) }
-        additionalLinks.forEach { raw ->
-          val normalizedUrl = normalizeExternalUrl(raw) ?: return@forEach
-          val detected = detectSocialPlatform(normalizedUrl) ?: SocialPlatform.OTHER
-          add(SocialLink(detected, normalizedUrl))
-        }
-      }
-
-    if (links.isEmpty()) {
+    // Strict two-stage social link validation (whitelist + real URI + duplicate platform/account blocking)
+    val linkBatch =
+      SocialLinkValidator.validateSocialLinksList(
+        rawLinks = additionalLinks,
+        extraPlatforms = extraAllowedPlatforms,
+      )
+    if (linkBatch.hasErrors) {
       _uiState.update {
-        it.copy(registerSubmitError = "يرجى إدخال رقم واتساب أو رابط موقع واحد على الأقل.")
+        it.copy(registerSubmitError = linkBatch.firstErrorMessage ?: SocialLinkValidator.REJECTED_MESSAGE)
       }
       return
     }
 
-    viewModelScope.launch {
-      _uiState.update {
-        it.copy(
-          isSubmittingAd = true,
-          registerSubmitError = null,
-          errorMessage = null,
-        )
+    val links =
+      buildList {
+        buildWhatsAppLink(whatsappNumberInput, countryDialCode)?.let { add(it) }
+        linkBatch.validLinks.forEach { add(it.toSocialLink()) }
       }
-      try {
-        val result =
-          if (editingAdId != null && existingAd != null) {
-            repository.updateAd(
-              adId = editingAdId,
-              ownerUid = uid,
-              name = cleanName,
-              country = country,
-              countryFlag = countryFlag,
-              glowTheme = glowTheme,
-              frameStyle = frameStyle,
-              existingPhotoPath = existingAd.photoPath,
-              newLocalPhotoUri = pickedLocalPhotoUri,
-              socialLinks = links,
-            )
-          } else {
-            repository.createAd(
-              ownerUid = uid,
-              name = cleanName,
-              country = country,
-              countryFlag = countryFlag,
-              glowTheme = glowTheme,
-              frameStyle = frameStyle,
-              localPhotoUri = pickedLocalPhotoUri,
-              socialLinks = links,
-            )
-          }
 
-        result
-          .onSuccess { savedAd ->
-            _uiState.update { state ->
-              val updatedList =
-                if (editingAdId != null) {
-                  state.ads.map { if (it.id == savedAd.id) savedAd else it }
-                } else {
-                  listOf(savedAd) + state.ads.filterNot { it.id == savedAd.id }
-                }
-              state.copy(
-                ads = updatedList,
-                feedErrorMessage = null,
-                registerSubmitError = null,
-                isRegisterModalOpen = false,
-                editingAd = null,
-              )
-            }
-            onSuccess?.invoke(savedAd)
-          }
-          .onFailure { error ->
-            val msg = error.message?.takeIf { it.isNotBlank() } ?: "تعذر حفظ البطاقة، يرجى المحاولة مرة أخرى."
-            _uiState.update {
-              it.copy(
-                registerSubmitError = msg,
-              )
-            }
-          }
-      } finally {
-        _uiState.update { it.copy(isSubmittingAd = false) }
+    if (links.isEmpty()) {
+      _uiState.update {
+        it.copy(registerSubmitError = "يرجى إدخال رقم واتساب أو رابط حساب تواصل اجتماعي معتمد واحد على الأقل.")
       }
+      return
+    }
+
+    // Admin-exclusive card frame policy: regular users always receive the admin-approved default
+    // frame on create and cannot override their card's frame on edit.
+    val effectiveGlowTheme =
+      when {
+        isCurrentUserAdmin -> glowTheme
+        existingAd != null -> existingAd.glowTheme
+        else -> approvedDefaultGlowTheme
+      }
+    val effectiveFrameStyle =
+      when {
+        isCurrentUserAdmin -> frameStyle
+        existingAd != null -> existingAd.frameStyle
+        else -> approvedDefaultFrameStyle
+      }
+
+    if (!submitMutex.tryLock()) return
+    try {
+      viewModelScope.launch {
+        try {
+          _uiState.update {
+            it.copy(
+              isSubmittingAd = true,
+              registerSubmitError = null,
+              errorMessage = null,
+            )
+          }
+          val result =
+            if (editingAdId != null && existingAd != null) {
+              repository.updateAd(
+                adId = editingAdId,
+                ownerUid = uid,
+                name = cleanName,
+                country = country,
+                countryFlag = countryFlag,
+                glowTheme = effectiveGlowTheme,
+                frameStyle = effectiveFrameStyle,
+                existingPhotoPath = existingAd.photoPath,
+                newLocalPhotoUri = pickedLocalPhotoUri,
+                socialLinks = links,
+              )
+            } else {
+              repository.createAd(
+                ownerUid = uid,
+                name = cleanName,
+                country = country,
+                countryFlag = countryFlag,
+                glowTheme = effectiveGlowTheme,
+                frameStyle = effectiveFrameStyle,
+                localPhotoUri = pickedLocalPhotoUri,
+                socialLinks = links,
+              )
+            }
+
+          result
+            .onSuccess { savedAd ->
+              _uiState.update { state ->
+                val updatedList =
+                  if (editingAdId != null) {
+                    state.ads.map { if (it.id == savedAd.id) savedAd else it }
+                  } else {
+                    listOf(savedAd) + state.ads.filterNot { it.id == savedAd.id }
+                  }
+                state.copy(
+                  ads = updatedList,
+                  feedErrorMessage = null,
+                  registerSubmitError = null,
+                  isRegisterModalOpen = false,
+                  editingAd = null,
+                )
+              }
+              onSuccess?.invoke(savedAd)
+            }
+            .onFailure { error ->
+              val msg = error.message?.takeIf { it.isNotBlank() } ?: "تعذر حفظ البطاقة، يرجى المحاولة مرة أخرى."
+              _uiState.update {
+                it.copy(
+                  registerSubmitError = msg,
+                )
+              }
+            }
+        } finally {
+          _uiState.update { it.copy(isSubmittingAd = false) }
+          submitMutex.unlock()
+        }
+      }
+    } catch (t: Throwable) {
+      submitMutex.unlock()
+      throw t
     }
   }
 

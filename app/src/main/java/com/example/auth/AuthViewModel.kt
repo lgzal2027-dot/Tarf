@@ -23,6 +23,17 @@ sealed interface UserProfileUiState {
   data class Error(val message: String) : UserProfileUiState
 }
 
+enum class AuthBannerType {
+  SUCCESS,
+  ERROR,
+}
+
+data class AuthBannerNotification(
+  val id: Long,
+  val message: String,
+  val type: AuthBannerType,
+)
+
 data class AuthUiState(
   val currentUser: AuthUserSession? = null,
   val profileState: UserProfileUiState = UserProfileUiState.SignedOut,
@@ -30,6 +41,7 @@ data class AuthUiState(
   val isAccountModalOpen: Boolean = false,
   val statusMessage: String? = null,
   val errorMessage: String? = null,
+  val topBanner: AuthBannerNotification? = null,
 )
 
 class AuthViewModel(
@@ -49,6 +61,7 @@ class AuthViewModel(
   private var activeProfileJob: Job? = null
   private var activeObservedUid: String? = null
   private var isAuthMutationInProgress: Boolean = false
+  private var nextBannerId: Long = 0L
 
   init {
     observeSessionChanges()
@@ -138,6 +151,7 @@ class AuthViewModel(
         isAccountModalOpen = true,
         statusMessage = null,
         errorMessage = null,
+        topBanner = null,
       )
     }
   }
@@ -148,12 +162,41 @@ class AuthViewModel(
         isAccountModalOpen = false,
         statusMessage = null,
         errorMessage = null,
+        topBanner = if (it.topBanner?.type == AuthBannerType.ERROR) null else it.topBanner,
       )
     }
   }
 
   fun clearMessages() {
     _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+  }
+
+  fun dismissTopBanner(bannerId: Long? = null) {
+    _uiState.update { state ->
+      if (bannerId == null || state.topBanner?.id == bannerId) {
+        state.copy(topBanner = null)
+      } else {
+        state
+      }
+    }
+  }
+
+  private fun createTopBanner(
+    message: String,
+    type: AuthBannerType,
+  ): AuthBannerNotification =
+    AuthBannerNotification(
+      id = ++nextBannerId,
+      message = message,
+      type = type,
+    )
+
+  private fun resolveSignInErrorMessage(rawMessage: String?): String {
+    val cleaned = rawMessage?.trim().orEmpty()
+    val isNonCredentialError =
+      cleaned.isNotEmpty() &&
+        NON_CREDENTIAL_ERROR_KEYWORDS.any { keyword -> cleaned.contains(keyword) }
+    return if (isNonCredentialError) cleaned else LOGIN_CREDENTIAL_ERROR_MESSAGE
   }
 
   fun signInWithGoogle(activity: Activity) {
@@ -169,8 +212,10 @@ class AuthViewModel(
               it.copy(
                 currentUser = session,
                 isAuthBusy = false,
+                isAccountModalOpen = false,
                 statusMessage = "تم تسجيل الدخول بحساب Google بنجاح.",
                 errorMessage = null,
+                topBanner = createTopBanner(LOGIN_SUCCESS_BANNER_MESSAGE, AuthBannerType.SUCCESS),
               )
             }
             startProfileObservation(session, skipInitialSync = true)
@@ -188,6 +233,7 @@ class AuthViewModel(
                     if (activeSession != null) UserProfileUiState.Error(msg) else it.profileState,
                   isAuthBusy = false,
                   errorMessage = msg,
+                  topBanner = createTopBanner(msg, AuthBannerType.ERROR),
                 )
               }
             }
@@ -212,8 +258,10 @@ class AuthViewModel(
               it.copy(
                 currentUser = session,
                 isAuthBusy = false,
+                isAccountModalOpen = false,
                 statusMessage = "تم إنشاء حسابك بنجاح.",
                 errorMessage = null,
+                topBanner = createTopBanner(LOGIN_SUCCESS_BANNER_MESSAGE, AuthBannerType.SUCCESS),
               )
             }
             startProfileObservation(session, skipInitialSync = true)
@@ -228,6 +276,7 @@ class AuthViewModel(
                   if (activeSession != null) UserProfileUiState.Error(msg) else it.profileState,
                 isAuthBusy = false,
                 errorMessage = msg,
+                topBanner = createTopBanner(msg, AuthBannerType.ERROR),
               )
             }
           },
@@ -251,15 +300,17 @@ class AuthViewModel(
               it.copy(
                 currentUser = session,
                 isAuthBusy = false,
-                statusMessage = "تم تسجيل الدخول بنجاح.",
+                isAccountModalOpen = false,
+                statusMessage = LOGIN_SUCCESS_BANNER_MESSAGE,
                 errorMessage = null,
+                topBanner = createTopBanner(LOGIN_SUCCESS_BANNER_MESSAGE, AuthBannerType.SUCCESS),
               )
             }
             startProfileObservation(session, skipInitialSync = true)
           },
           onFailure = { error ->
             val activeSession = repository.currentUser
-            val msg = error.message ?: "تعذر تسجيل الدخول، يرجى التحقق من البيانات."
+            val msg = resolveSignInErrorMessage(error.message)
             _uiState.update {
               it.copy(
                 currentUser = activeSession,
@@ -267,6 +318,7 @@ class AuthViewModel(
                   if (activeSession != null) UserProfileUiState.Error(msg) else it.profileState,
                 isAuthBusy = false,
                 errorMessage = msg,
+                topBanner = createTopBanner(msg, AuthBannerType.ERROR),
               )
             }
           },
@@ -346,6 +398,11 @@ class AuthViewModel(
 
   companion object {
     private const val TAG = "AuthViewModel"
+    const val LOGIN_SUCCESS_BANNER_MESSAGE = "تم تسجيل الدخول بنجاح"
+    const val LOGIN_CREDENTIAL_ERROR_MESSAGE =
+      "خطأ في الدخول، تأكد من البريد الإلكتروني أو كلمة المرور"
+    private val NON_CREDENTIAL_ERROR_KEYWORDS =
+      listOf("الإنترنت", "تعطيل", "محاولات كثيرة", "غير مفعّل", "تهيئة خدمة المصادقة")
 
     fun factory(appContext: Context): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {

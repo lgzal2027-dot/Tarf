@@ -61,6 +61,7 @@ fun AccountAuthModal(
   onSendPasswordReset: (String) -> Unit,
   onOpenAdminHeaderSettings: () -> Unit = {},
   onClearMessages: () -> Unit = {},
+  onDismissTopBanner: (Long) -> Unit = {},
   onSignOut: (Context) -> Unit,
 ) {
   val currentIsBusy by rememberUpdatedState(uiState.isAuthBusy)
@@ -93,6 +94,11 @@ fun AccountAuthModal(
     contentColor = Color.White,
     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
   ) {
+    AuthTopNotificationPopup(
+      banner = uiState.topBanner,
+      onDismiss = onDismissTopBanner,
+    )
+
     Column(
       modifier =
         Modifier

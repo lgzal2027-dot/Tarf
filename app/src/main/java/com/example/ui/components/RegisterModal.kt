@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -72,20 +73,24 @@ import com.example.data.arabCountries
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
+import com.example.model.CustomSocialPlatformRule
+import com.example.model.SocialLinkFieldState
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.model.buildWhatsAppLink
-import com.example.model.detectSocialPlatform
 import com.example.model.extractLocalWhatsAppNumber
-import com.example.model.normalizeExternalUrl
 import com.example.ui.theme.CyanFrameStart
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.MidnightBottom
-import com.example.ui.theme.MidnightTop
 import com.example.ui.theme.VibrantPink
 import com.example.ui.theme.WarmAmber
 import com.example.ui.theme.WarmOrange
 import com.example.ui.theme.WhatsAppGreen
+
+private val AlertRed = Color(0xFFEF4444)
+private val AlertRedBg = Color(0x28EF4444)
+private val AlertAmberBg = Color(0x28FBBF24)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +100,9 @@ fun RegisterModal(
   submitError: String? = null,
   onClearSubmitError: () -> Unit = {},
   onDismiss: () -> Unit,
+  approvedDefaultGlowTheme: CardGlowTheme = CardGlowTheme.PURPLE,
+  approvedDefaultFrameStyle: CardFrameStyle = CardFrameStyle.GLOW,
+  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
   onSubmit: (
     editingAdId: String?,
     name: String,
@@ -139,28 +147,28 @@ fun RegisterModal(
 
   var name by remember(editingAd?.id) { mutableStateOf(editingAd?.name ?: "") }
   var selectedCountry by remember(editingAd?.id) { mutableStateOf(initialCountry) }
-  var selectedGlowTheme by remember(editingAd?.id) {
-    mutableStateOf(editingAd?.glowTheme ?: CardGlowTheme.PURPLE)
-  }
-  var selectedFrameStyle by remember(editingAd?.id) {
-    mutableStateOf(editingAd?.frameStyle ?: CardFrameStyle.GLOW)
-  }
+  // Admin-approved frame is automatically applied; regular users cannot pick or alter frames.
+  val effectiveGlowTheme = editingAd?.glowTheme ?: approvedDefaultGlowTheme
+  val effectiveFrameStyle = editingAd?.frameStyle ?: approvedDefaultFrameStyle
   var pickedPhotoUri by remember(editingAd?.id) { mutableStateOf<Uri?>(null) }
   val previewPhotoModel: Any? = pickedPhotoUri ?: editingAd?.customPhotoUri?.takeIf { it.isNotBlank() }
   var whatsappNumber by remember(editingAd?.id) { mutableStateOf(initialWhatsAppDigits) }
   var additionalLinks by remember(editingAd?.id) { mutableStateOf(initialOtherLinks) }
 
   var isCountryDialogOpen by remember { mutableStateOf(false) }
-  var isFrameDialogOpen by remember { mutableStateOf(false) }
   var showNameError by remember(editingAd?.id) { mutableStateOf(false) }
   var showSocialError by remember(editingAd?.id) { mutableStateOf(false) }
-  var showInvalidLinkError by remember(editingAd?.id) { mutableStateOf(false) }
+
+  // Real-time strict URL & duplicate platform/account validation
+  val linksValidation =
+    remember(additionalLinks, extraAllowedPlatforms) {
+      SocialLinkValidator.validateSocialLinksList(additionalLinks, extraAllowedPlatforms)
+    }
 
   val hasAtLeastOneSocial =
     buildWhatsAppLink(whatsappNumber, selectedCountry.dialCode) != null ||
-      additionalLinks.any { normalizeExternalUrl(it) != null }
-  val hasInvalidAdditionalLink =
-    additionalLinks.any { it.trim().isNotEmpty() && normalizeExternalUrl(it) == null }
+      linksValidation.validLinks.isNotEmpty()
+  val hasAnyLinkViolation = linksValidation.hasErrors
 
   val photoPickerLauncher =
     rememberLauncherForActivityResult(
@@ -175,6 +183,8 @@ fun RegisterModal(
       unfocusedTextColor = Color.White,
       focusedBorderColor = WarmOrange,
       unfocusedBorderColor = GlassBorder,
+      errorBorderColor = AlertRed,
+      errorLabelColor = AlertRed,
       focusedLabelColor = WarmAmber,
       unfocusedLabelColor = Color.White.copy(alpha = 0.65f),
       cursorColor = WarmOrange,
@@ -195,7 +205,8 @@ fun RegisterModal(
           .imePadding()
           .verticalScroll(rememberScrollState())
           .padding(horizontal = 20.dp, vertical = 8.dp)
-          .padding(bottom = 24.dp),
+          .padding(bottom = 24.dp)
+          .testTag("register_card_modal"),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -227,9 +238,9 @@ fun RegisterModal(
       Text(
         text =
           if (isEditMode) {
-            "عدّل بيانات بطاقتك أو شكل ولون الإطار وسيتم التحديث فوراً"
+            "عدّل بيانات بطاقتك أو حسابات التواصل المعتمدة وسيتم التحديث فوراً"
           } else {
-            "أضف اسمك ودولتك ورابط تواصل واحد على الأقل لتظهر بطاقتك فوراً"
+            "أضف اسمك ودولتك ورابط حساب تواصل معتمد واحد على الأقل لتظهر بطاقتك فوراً"
           },
         style = MaterialTheme.typography.bodyMedium,
         color = Color.White.copy(alpha = 0.7f),
@@ -265,120 +276,52 @@ fun RegisterModal(
 
       Spacer(modifier = Modifier.height(14.dp))
 
-      // 2. Single horizontal row: Country picker button + Frame picker button
+      // 2. Country picker (frame selection removed from regular users; managed exclusively by admin)
       Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(GlassSurface)
+            .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
+            .clickable(enabled = !isSubmitting, role = Role.Button) { isCountryDialogOpen = true }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("select_country_button"),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        // Country Picker Trigger
         Row(
-          modifier =
-            Modifier
-              .weight(1f)
-              .minimumInteractiveComponentSize()
-              .heightIn(min = 54.dp)
-              .clip(RoundedCornerShape(14.dp))
-              .background(GlassSurface)
-              .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
-              .clickable(enabled = !isSubmitting, role = Role.Button) { isCountryDialogOpen = true }
-              .padding(horizontal = 12.dp, vertical = 10.dp)
-              .testTag("select_country_button"),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.weight(1f),
         ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
-          ) {
-            Text(text = selectedCountry.flag, fontSize = 20.sp)
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "الدولة",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = Color.White.copy(alpha = 0.6f),
-              )
-              Text(
-                text = selectedCountry.name,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style =
-                  MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                  ),
-              )
-            }
-          }
-          Icon(
-            imageVector = Icons.Filled.KeyboardArrowDown,
-            contentDescription = "اختر الدولة",
-            tint = Color.White.copy(alpha = 0.7f),
-            modifier = Modifier.size(18.dp),
-          )
-        }
-
-        // Frame Style & Color Picker Trigger
-        Row(
-          modifier =
-            Modifier
-              .weight(1f)
-              .minimumInteractiveComponentSize()
-              .heightIn(min = 54.dp)
-              .clip(RoundedCornerShape(14.dp))
-              .background(GlassSurface)
-              .border(
-                width = 1.dp,
-                color = cardGlowColors(selectedGlowTheme).first().copy(alpha = 0.65f),
-                shape = RoundedCornerShape(14.dp),
-              )
-              .clickable(enabled = !isSubmitting, role = Role.Button) { isFrameDialogOpen = true }
-              .padding(horizontal = 12.dp, vertical = 10.dp)
-              .testTag("select_frame_button"),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f),
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .size(26.dp)
-                  .applyCardFrame(
-                    glowTheme = selectedGlowTheme,
-                    frameStyle = selectedFrameStyle,
-                  )
-                  .background(MidnightTop),
+          Text(text = selectedCountry.flag, fontSize = 22.sp)
+          Spacer(modifier = Modifier.width(10.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text = "الدولة",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+              color = Color.White.copy(alpha = 0.6f),
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "الإطار",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = Color.White.copy(alpha = 0.6f),
-              )
-              Text(
-                text = selectedGlowTheme.displayNameAr,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style =
-                  MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                  ),
-              )
-            }
+            Text(
+              text = selectedCountry.name,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              style =
+                MaterialTheme.typography.labelLarge.copy(
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White,
+                ),
+            )
           }
-          Icon(
-            imageVector = Icons.Filled.KeyboardArrowDown,
-            contentDescription = "اختر الإطار",
-            tint = Color.White.copy(alpha = 0.7f),
-            modifier = Modifier.size(18.dp),
-          )
         }
+        Icon(
+          imageVector = Icons.Filled.KeyboardArrowDown,
+          contentDescription = "اختر الدولة",
+          tint = Color.White.copy(alpha = 0.7f),
+          modifier = Modifier.size(18.dp),
+        )
       }
 
       Spacer(modifier = Modifier.height(14.dp))
@@ -419,7 +362,7 @@ fun RegisterModal(
           } else {
             AdvertiserAvatarPlaceholder(
               name = name,
-              glowTheme = selectedGlowTheme,
+              glowTheme = effectiveGlowTheme,
               compact = true,
               modifier = Modifier.fillMaxSize(),
             )
@@ -463,14 +406,20 @@ fun RegisterModal(
 
       // 4. Social media links
       Text(
-        text = "روابط مواقع التواصل الاجتماعي *",
+        text = "حسابات التواصل الاجتماعي المعتمدة *",
         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
         color = Color.White,
       )
+      Text(
+        text = "المنصات المعتمدة: Facebook، Instagram، TikTok، Snapchat، X، Telegram، YouTube، LinkedIn",
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White.copy(alpha = 0.62f),
+        modifier = Modifier.padding(top = 2.dp),
+      )
       if (showSocialError) {
         Text(
-          text = "يرجى إدخال رقم واتساب أو رابط موقع واحد على الأقل",
-          color = VibrantPink,
+          text = "يرجى إدخال رقم واتساب أو رابط حساب تواصل اجتماعي معتمد واحد على الأقل",
+          color = AlertRed,
           style = MaterialTheme.typography.labelSmall,
           modifier = Modifier.padding(top = 4.dp),
         )
@@ -478,7 +427,7 @@ fun RegisterModal(
 
       Spacer(modifier = Modifier.height(10.dp))
 
-      // 4a. WhatsApp numeric field with fixed country dial code badge
+      // 4a. WhatsApp numeric field (independent and untouched)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -533,96 +482,134 @@ fun RegisterModal(
 
       Spacer(modifier = Modifier.height(12.dp))
 
-      // 4b. Dynamic additional social/website links (starts with 1 open input)
+      // 4b. Whitelisted social account links with real-time validation & duplicate detection
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         additionalLinks.forEachIndexed { index, rawUrl ->
-          val detectedPlatform = remember(rawUrl) { detectSocialPlatform(rawUrl) }
-          val isCurrentLinkInvalid =
-            showInvalidLinkError && rawUrl.trim().isNotEmpty() && normalizeExternalUrl(rawUrl) == null
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            OutlinedTextField(
-              value = rawUrl,
-              onValueChange = { updated ->
-                additionalLinks =
-                  additionalLinks.toMutableList().also { list ->
-                    list[index] = updated
-                  }
-                if (updated.isNotBlank()) showSocialError = false
-                if (showInvalidLinkError) showInvalidLinkError = false
-                if (submitError != null) onClearSubmitError()
-              },
-              label = {
-                Text(
-                  text =
-                    if (detectedPlatform != null) {
-                      "رابط ${detectedPlatform.displayNameAr}"
-                    } else {
-                      "رابط موقع أو حساب تواصل"
-                    },
-                )
-              },
-              placeholder = {
-                Text(
-                  text = "أدخل رابط الموقع أو الحساب",
-                  color = Color.White.copy(alpha = 0.38f),
-                )
-              },
-              isError = isCurrentLinkInvalid,
-              supportingText =
-                if (isCurrentLinkInvalid) {
-                  { Text("أدخل رابطاً صالحاً مثل instagram.com/username", color = VibrantPink) }
-                } else {
-                  null
-                },
-              leadingIcon = {
-                if (detectedPlatform != null) {
-                  SocialPlatformIconButton(
-                    platform = detectedPlatform,
-                    onClick = {},
-                    iconSize = 26.dp,
-                    modifier = Modifier.testTag("detected_platform_icon_$index"),
-                  )
-                } else {
-                  Icon(
-                    imageVector = Icons.Filled.Link,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.55f),
-                    modifier = Modifier.size(20.dp),
-                  )
-                }
-              },
-              trailingIcon =
-                if (additionalLinks.size > 1) {
-                  {
-                    IconButton(
-                      enabled = !isSubmitting,
-                      onClick = {
-                        additionalLinks =
-                          additionalLinks.toMutableList().also { it.removeAt(index) }
-                      },
-                      modifier = Modifier.testTag("remove_social_input_$index"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "حذف الرابط",
-                        tint = VibrantPink,
-                      )
+          val fieldState = linksValidation.fieldStates.getOrNull(index) ?: SocialLinkFieldState.Empty
+          val validInfo = (fieldState as? SocialLinkFieldState.Valid)?.validated
+          val rejectedInfo = fieldState as? SocialLinkFieldState.Rejected
+          val duplicateInfo = fieldState as? SocialLinkFieldState.Duplicate
+          val isErrorState = rejectedInfo != null || duplicateInfo != null
+
+          val customBorderColors =
+            if (duplicateInfo != null) {
+              fieldColors.copy(
+                errorIndicatorColor = WarmAmber,
+                errorLabelColor = WarmAmber,
+              )
+            } else {
+              fieldColors
+            }
+
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedTextField(
+                value = rawUrl,
+                onValueChange = { updated ->
+                  additionalLinks =
+                    additionalLinks.toMutableList().also { list ->
+                      list[index] = updated
                     }
-                  }
-                } else {
-                  null
+                  if (updated.isNotBlank()) showSocialError = false
+                  if (submitError != null) onClearSubmitError()
                 },
-              enabled = !isSubmitting,
-              singleLine = true,
-              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-              shape = RoundedCornerShape(12.dp),
-              colors = fieldColors,
-              modifier = Modifier.weight(1f).testTag("register_social_input_$index"),
-            )
+                label = {
+                  Text(
+                    text =
+                      when {
+                        validInfo != null -> "حساب ${validInfo.platformDisplayNameAr} (معتمد)"
+                        duplicateInfo != null -> "منصة مكررة (${duplicateInfo.platformDisplayNameAr})"
+                        rejectedInfo != null -> "رابط غير معتمد"
+                        else -> "رابط حساب تواصل اجتماعي"
+                      },
+                  )
+                },
+                placeholder = {
+                  Text(
+                    text = "مثال: instagram.com/username أو tiktok.com/@user",
+                    color = Color.White.copy(alpha = 0.38f),
+                  )
+                },
+                isError = isErrorState,
+                leadingIcon = {
+                  when {
+                    validInfo != null ->
+                      SocialPlatformIconButton(
+                        platform = validInfo.platform,
+                        onClick = {},
+                        iconSize = 26.dp,
+                        modifier = Modifier.testTag("detected_platform_icon_$index"),
+                      )
+                    isErrorState ->
+                      Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = "تحذير",
+                        tint = if (duplicateInfo != null) WarmAmber else AlertRed,
+                        modifier = Modifier.size(22.dp),
+                      )
+                    else ->
+                      Icon(
+                        imageVector = Icons.Filled.Link,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(20.dp),
+                      )
+                  }
+                },
+                trailingIcon =
+                  if (additionalLinks.size > 1 || rawUrl.isNotEmpty()) {
+                    {
+                      IconButton(
+                        enabled = !isSubmitting,
+                        onClick = {
+                          additionalLinks =
+                            if (additionalLinks.size > 1) {
+                              additionalLinks.toMutableList().also { it.removeAt(index) }
+                            } else {
+                              listOf("")
+                            }
+                        },
+                        modifier = Modifier.testTag("remove_social_input_$index"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Filled.DeleteOutline,
+                          contentDescription = "حذف الرابط",
+                          tint = VibrantPink,
+                        )
+                      }
+                    }
+                  } else {
+                    null
+                  },
+                enabled = !isSubmitting,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = RoundedCornerShape(12.dp),
+                colors = customBorderColors,
+                modifier = Modifier.weight(1f).testTag("register_social_input_$index"),
+              )
+            }
+
+            // Immediate visual alert card below field for Rejected or Duplicate link
+            if (rejectedInfo != null) {
+              SocialLinkAlertCard(
+                title = rejectedInfo.title,
+                message = rejectedInfo.message,
+                isDuplicate = false,
+                testTag = "social_link_rejected_alert_$index",
+              )
+            } else if (duplicateInfo != null) {
+              SocialLinkAlertCard(
+                title = duplicateInfo.title,
+                message = duplicateInfo.message,
+                isDuplicate = true,
+                testTag = "social_link_duplicate_alert_$index",
+              )
+            }
           }
         }
       }
@@ -655,7 +642,7 @@ fun RegisterModal(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-          text = "إضافة موقع آخر",
+          text = "إضافة حساب تواصل آخر",
           style =
             MaterialTheme.typography.labelLarge.copy(
               fontWeight = FontWeight.Bold,
@@ -668,8 +655,8 @@ fun RegisterModal(
         submitError?.takeIf { it.isNotBlank() }
           ?: when {
             showNameError -> "يرجى إدخال الاسم المعروض أولاً."
-            showInvalidLinkError -> "أحد الروابط المدخلة غير صالح. يرجى تصحيحه أو حذفه."
-            showSocialError -> "يرجى إدخال رقم واتساب أو رابط موقع واحد على الأقل."
+            hasAnyLinkViolation -> linksValidation.firstErrorMessage
+            showSocialError -> "يرجى إدخال رقم واتساب أو رابط حساب تواصل معتمد واحد على الأقل."
             else -> null
           }
 
@@ -685,6 +672,7 @@ fun RegisterModal(
       Spacer(modifier = Modifier.height(18.dp))
 
       // Submit glowing gradient button
+      val canSubmit = !isSubmitting && !hasAnyLinkViolation
       Box(
         modifier =
           Modifier
@@ -698,25 +686,27 @@ fun RegisterModal(
             )
             .clip(CircleShape)
             .background(
-              Brush.horizontalGradient(listOf(WarmAmber, WarmOrange, VibrantPink)),
+              if (hasAnyLinkViolation) {
+                Brush.horizontalGradient(listOf(Color(0xFF475569), Color(0xFF334155)))
+              } else {
+                Brush.horizontalGradient(listOf(WarmAmber, WarmOrange, VibrantPink))
+              },
             )
-            .clickable(enabled = !isSubmitting, role = Role.Button) {
+            .clickable(enabled = canSubmit, role = Role.Button) {
               onClearSubmitError()
               val nameInvalid = name.isBlank()
-              val invalidLink = hasInvalidAdditionalLink
               val socialInvalid = !hasAtLeastOneSocial
               showNameError = nameInvalid
-              showInvalidLinkError = invalidLink
               showSocialError = socialInvalid
-              if (!nameInvalid && !invalidLink && !socialInvalid) {
+              if (!nameInvalid && !hasAnyLinkViolation && !socialInvalid) {
                 onSubmit(
                   editingAd?.id,
                   name,
                   selectedCountry.name,
                   selectedCountry.flag,
                   selectedCountry.dialCode,
-                  selectedGlowTheme,
-                  selectedFrameStyle,
+                  effectiveGlowTheme,
+                  effectiveFrameStyle,
                   pickedPhotoUri?.toString(),
                   whatsappNumber,
                   additionalLinks,
@@ -729,27 +719,22 @@ fun RegisterModal(
         if (isSubmitting) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             CircularProgressIndicator(
+              modifier = Modifier.size(20.dp),
               color = Color.White,
-              strokeWidth = 2.2.dp,
-              modifier = Modifier.size(18.dp),
+              strokeWidth = 2.5.dp,
             )
-            Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = "جارٍ النشر...",
-              style =
-                MaterialTheme.typography.titleMedium.copy(
-                  fontSize = 15.sp,
-                  fontWeight = FontWeight.ExtraBold,
-                  color = Color.White,
-                ),
+              text = if (isEditMode) "جارٍ حفظ التعديلات..." else "جارٍ النشر...",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+              color = Color.White,
             )
           }
         } else {
           Text(
-            text = if (isEditMode) "حفظ التحديثات" else "نشر البطاقة الآن",
+            text = if (isEditMode) "حفظ التعديلات" else "نشر البطاقة الآن",
             style =
               MaterialTheme.typography.titleMedium.copy(
                 fontSize = 16.sp,
@@ -765,26 +750,53 @@ fun RegisterModal(
   if (isCountryDialogOpen) {
     CountryPickerDialog(
       selectedCountry = selectedCountry,
-      onSelect = { country ->
-        selectedCountry = country
+      onSelect = {
+        selectedCountry = it
         isCountryDialogOpen = false
       },
       onDismiss = { isCountryDialogOpen = false },
     )
   }
+}
 
-  if (isFrameDialogOpen) {
-    FramePickerDialog(
-      initialGlowTheme = selectedGlowTheme,
-      initialFrameStyle = selectedFrameStyle,
-      previewName = name,
-      previewCountryLabel = "${selectedCountry.name} ${selectedCountry.flag}",
-      onConfirm = { glow, style ->
-        selectedGlowTheme = glow
-        selectedFrameStyle = style
-        isFrameDialogOpen = false
-      },
-      onDismiss = { isFrameDialogOpen = false },
+@Composable
+private fun SocialLinkAlertCard(
+  title: String,
+  message: String,
+  isDuplicate: Boolean,
+  testTag: String,
+) {
+  val accent = if (isDuplicate) WarmAmber else AlertRed
+  val bg = if (isDuplicate) AlertAmberBg else AlertRedBg
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(bg)
+        .border(1.2.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+        .padding(horizontal = 12.dp, vertical = 10.dp)
+        .testTag(testTag),
+    verticalAlignment = Alignment.Top,
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+  ) {
+    Icon(
+      imageVector = Icons.Filled.Warning,
+      contentDescription = title,
+      tint = accent,
+      modifier = Modifier.size(20.dp).padding(top = 2.dp),
     )
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+        color = accent,
+      )
+      Text(
+        text = message,
+        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+        color = Color.White.copy(alpha = 0.92f),
+      )
+    }
   }
 }

@@ -355,4 +355,43 @@ class AuthViewModelTest {
     assertNotNull(vm.uiState.value.statusMessage)
     assertEquals("user@example.com", authService.lastResetEmail)
   }
+
+  @Test
+  fun email_login_closes_modal_and_emits_success_and_error_top_banners() = runTest {
+    val authService = FakeAuthService()
+    val userDataService = FakeUserDataService()
+    val vm = AuthViewModel(UserProfileRepository(authService, userDataService))
+
+    vm.registerWithEmail("عمر", "omar@example.com", "Secret2026")
+    advanceUntilIdle()
+    vm.signOut(stubContext)
+    advanceUntilIdle()
+
+    vm.openAccountModal()
+    assertTrue(vm.uiState.value.isAccountModalOpen)
+
+    // Invalid credentials keep modal open and emit red error top banner
+    vm.signInWithEmail("omar@example.com", "WrongPass999")
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.isAccountModalOpen)
+    val errorBanner = vm.uiState.value.topBanner
+    assertNotNull(errorBanner)
+    assertEquals(com.example.auth.AuthBannerType.ERROR, errorBanner!!.type)
+    assertEquals(AuthViewModel.LOGIN_CREDENTIAL_ERROR_MESSAGE, errorBanner.message)
+
+    // Valid credentials close modal to reveal main screen and emit green success top banner
+    vm.signInWithEmail("omar@example.com", "Secret2026")
+    advanceUntilIdle()
+    assertFalse(vm.uiState.value.isAccountModalOpen)
+    val successBanner = vm.uiState.value.topBanner
+    assertNotNull(successBanner)
+    assertEquals(com.example.auth.AuthBannerType.SUCCESS, successBanner!!.type)
+    assertEquals(AuthViewModel.LOGIN_SUCCESS_BANNER_MESSAGE, successBanner.message)
+
+    // Dismissing with stale ID keeps current banner; dismissing with active ID clears it
+    vm.dismissTopBanner(errorBanner.id)
+    assertEquals(successBanner, vm.uiState.value.topBanner)
+    vm.dismissTopBanner(successBanner.id)
+    assertNull(vm.uiState.value.topBanner)
+  }
 }

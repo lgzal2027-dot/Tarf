@@ -250,6 +250,14 @@ class MainViewModelTest {
     vm.openRegisterModal()
     assertTrue(vm.uiState.value.isRegisterModalOpen)
 
+    // Configure admin-approved default card policy (regular users receive it automatically)
+    vm.updateCardPolicy(
+      com.example.admin.CardPolicyConfig(
+        defaultGlowTheme = CardGlowTheme.EMERALD,
+        defaultFrameStyle = CardFrameStyle.DOUBLE,
+      ),
+    )
+
     var callbackAd: AdvertiserAd? = null
     vm.addOrUpdateAdvertiser(
       editingAdId = null,
@@ -257,8 +265,8 @@ class MainViewModelTest {
       country = "السعودية",
       countryFlag = "🇸🇦",
       countryDialCode = "+966",
-      glowTheme = CardGlowTheme.EMERALD,
-      frameStyle = CardFrameStyle.DOUBLE,
+      glowTheme = CardGlowTheme.SUNSET, // Regular user cannot override admin-approved default
+      frameStyle = CardFrameStyle.CUT_CORNER,
       pickedLocalPhotoUri = "content://media/picker/1",
       whatsappNumberInput = "050 123 4567",
       additionalLinks =
@@ -266,8 +274,8 @@ class MainViewModelTest {
           "instagram.com/rayan_sa",
           "https://t.me/rayan_tg",
           "x.com/rayan_x",
-          "youtu.be/abc123",
-          "myblog.sa",
+          "youtube.com/@rayan_yt",
+          "linkedin.com/in/rayan-sa",
         ),
       onSuccess = { callbackAd = it },
     )
@@ -290,8 +298,8 @@ class MainViewModelTest {
     assertEquals("https://instagram.com/rayan_sa", added.socialLinks.first { it.platform == SocialPlatform.INSTAGRAM }.url)
     assertEquals("https://t.me/rayan_tg", added.socialLinks.first { it.platform == SocialPlatform.TELEGRAM }.url)
     assertEquals("https://x.com/rayan_x", added.socialLinks.first { it.platform == SocialPlatform.X }.url)
-    assertEquals("https://youtu.be/abc123", added.socialLinks.first { it.platform == SocialPlatform.YOUTUBE }.url)
-    assertEquals("https://myblog.sa", added.socialLinks.first { it.platform == SocialPlatform.OTHER }.url)
+    assertEquals("https://www.youtube.com/@rayan_yt", added.socialLinks.first { it.platform == SocialPlatform.YOUTUBE }.url)
+    assertEquals("https://www.linkedin.com/in/rayan-sa", added.socialLinks.first { it.platform == SocialPlatform.LINKEDIN }.url)
 
     // Non-owner cannot edit or delete someone else's card
     vm.openEditModal(sampleRemoteAds.first())
@@ -306,7 +314,7 @@ class MainViewModelTest {
       country = "الإمارات",
       countryFlag = "🇦🇪",
       countryDialCode = "+971",
-      glowTheme = CardGlowTheme.SUNSET,
+      glowTheme = CardGlowTheme.SUNSET, // Ignored for regular user on edit; existing frame preserved
       frameStyle = CardFrameStyle.CUT_CORNER,
       pickedLocalPhotoUri = "content://media/picker/2",
       whatsappNumberInput = "+971 50 123 4567",
@@ -316,8 +324,8 @@ class MainViewModelTest {
 
     val updated = vm.uiState.value.ads.first { it.id == added.id }
     assertEquals("ريان المحدث", updated.name)
-    assertEquals(CardGlowTheme.SUNSET, updated.glowTheme)
-    assertEquals(CardFrameStyle.CUT_CORNER, updated.frameStyle)
+    assertEquals(CardGlowTheme.EMERALD, updated.glowTheme)
+    assertEquals(CardFrameStyle.DOUBLE, updated.frameStyle)
     val secondPhotoPath = updated.photoPath!!
 
     vm.deleteAdvertiser(updated.id)

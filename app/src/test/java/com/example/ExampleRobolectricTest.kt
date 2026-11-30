@@ -1,6 +1,8 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -163,5 +165,61 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertEquals("image_inspired", extracted.getOrThrow().config.presetId)
 
     imageFile.delete()
+  }
+
+  @Test
+  fun `auth top notification banner shows green success and red error states then fades out`() {
+    var activeBanner by androidx.compose.runtime.mutableStateOf<com.example.auth.AuthBannerNotification?>(
+      com.example.auth.AuthBannerNotification(
+        id = 1L,
+        message = com.example.auth.AuthViewModel.LOGIN_SUCCESS_BANNER_MESSAGE,
+        type = com.example.auth.AuthBannerType.SUCCESS,
+      ),
+    )
+    val dismissedIds = mutableListOf<Long>()
+
+    composeTestRule.mainClock.autoAdvance = false
+    composeTestRule.setContent {
+      TaarufTheme {
+        com.example.ui.components.AuthTopNotificationBanner(
+          banner = activeBanner,
+          onDismiss = { id ->
+            dismissedIds.add(id)
+            if (activeBanner?.id == id) activeBanner = null
+          },
+          displayDurationMs = 200L,
+          fadeOutDurationMs = 100L,
+        )
+      }
+    }
+
+    composeTestRule.mainClock.advanceTimeBy(50L)
+    composeTestRule.onNodeWithTag("auth_top_notification_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("auth_top_notification_success").assertIsDisplayed()
+    composeTestRule.onNodeWithText("تم تسجيل الدخول بنجاح").assertIsDisplayed()
+
+    composeTestRule.mainClock.advanceTimeBy(400L)
+    composeTestRule.waitForIdle()
+    org.junit.Assert.assertTrue(1L in dismissedIds)
+    composeTestRule.onNodeWithTag("auth_top_notification_banner").assertDoesNotExist()
+
+    // Now emit red error banner for invalid credentials
+    activeBanner =
+      com.example.auth.AuthBannerNotification(
+        id = 2L,
+        message = com.example.auth.AuthViewModel.LOGIN_CREDENTIAL_ERROR_MESSAGE,
+        type = com.example.auth.AuthBannerType.ERROR,
+      )
+    composeTestRule.mainClock.advanceTimeBy(50L)
+    composeTestRule.onNodeWithTag("auth_top_notification_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("auth_top_notification_error").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithText("خطأ في الدخول، تأكد من البريد الإلكتروني أو كلمة المرور")
+      .assertIsDisplayed()
+
+    composeTestRule.mainClock.advanceTimeBy(400L)
+    composeTestRule.waitForIdle()
+    org.junit.Assert.assertTrue(2L in dismissedIds)
+    composeTestRule.onNodeWithTag("auth_top_notification_banner").assertDoesNotExist()
   }
 }

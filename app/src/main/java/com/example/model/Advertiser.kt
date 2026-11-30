@@ -11,6 +11,7 @@ enum class SocialPlatform(val displayNameAr: String) {
   FACEBOOK("فيسبوك"),
   X("إكس"),
   YOUTUBE("يوتيوب"),
+  LINKEDIN("لينكدإن"),
   OTHER("موقع إلكتروني"),
 }
 
@@ -36,6 +37,18 @@ enum class CardFrameStyle(val displayNameAr: String) {
   NEON_BOLD("نيون بارز"),
 }
 
+enum class AdPlacement(val key: String, val displayNameAr: String) {
+  FEED("FEED", "القائمة الرئيسية"),
+  TOP_FEATURED("TOP_FEATURED", "قسم مميز بالأعلى"),
+  BOTH("BOTH", "الأعلى والقائمة الرئيسية"),
+  ;
+
+  companion object {
+    fun fromKey(raw: String?): AdPlacement =
+      entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: FEED
+  }
+}
+
 data class AdvertiserAd(
   val id: String,
   val ownerUid: String = "",
@@ -48,8 +61,52 @@ data class AdvertiserAd(
   val photoPath: String? = null,
   val customPhotoUri: String? = null,
   val socialLinks: List<SocialLink>,
+  val description: String = "",
+  val placement: AdPlacement = AdPlacement.FEED,
+  val isActive: Boolean = true,
+  val displayOrder: Int = 0,
+  val startsAtIso: String? = null,
+  val endsAtIso: String? = null,
 ) {
   fun isOwnedBy(uid: String?): Boolean = !uid.isNullOrBlank() && ownerUid == uid
+
+  fun isVisibleAt(nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (!isActive) return false
+    val startMs = parseIsoDateMillis(startsAtIso, endOfDay = false)
+    if (startMs != null && nowMs < startMs) return false
+    val endMs = parseIsoDateMillis(endsAtIso, endOfDay = true)
+    if (endMs != null && nowMs > endMs) return false
+    return true
+  }
+}
+
+fun parseIsoDateMillis(raw: String?, endOfDay: Boolean = false): Long? {
+  val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+  val datePart = trimmed.take(10)
+  val parts = datePart.split('-')
+  if (parts.size != 3) return null
+  val year = parts[0].toIntOrNull() ?: return null
+  val month = parts[1].toIntOrNull() ?: return null
+  val day = parts[2].toIntOrNull() ?: return null
+  if (year !in 2000..2100 || month !in 1..12 || day !in 1..31) return null
+  val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+    isLenient = false
+    set(java.util.Calendar.YEAR, year)
+    set(java.util.Calendar.MONTH, month - 1)
+    set(java.util.Calendar.DAY_OF_MONTH, day)
+    if (endOfDay) {
+      set(java.util.Calendar.HOUR_OF_DAY, 23)
+      set(java.util.Calendar.MINUTE, 59)
+      set(java.util.Calendar.SECOND, 59)
+      set(java.util.Calendar.MILLISECOND, 999)
+    } else {
+      set(java.util.Calendar.HOUR_OF_DAY, 0)
+      set(java.util.Calendar.MINUTE, 0)
+      set(java.util.Calendar.SECOND, 0)
+      set(java.util.Calendar.MILLISECOND, 0)
+    }
+  }
+  return runCatching { cal.timeInMillis }.getOrNull()
 }
 
 /**
@@ -85,6 +142,8 @@ fun detectSocialPlatform(rawUrl: String): SocialPlatform? {
       SocialPlatform.X
     host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" ->
       SocialPlatform.YOUTUBE
+    host == "linkedin.com" || host.endsWith(".linkedin.com") ->
+      SocialPlatform.LINKEDIN
     lower.startsWith("http://") || lower.startsWith("https://") ->
       SocialPlatform.OTHER
     host.contains('.') && !host.contains(' ') && host.substringBefore('.').isNotEmpty() && host.substringAfterLast('.').length >= 2 ->

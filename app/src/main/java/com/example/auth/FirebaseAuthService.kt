@@ -14,7 +14,6 @@ import androidx.credentials.exceptions.GetCredentialInterruptedException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -317,11 +316,16 @@ class FirebaseAuthService : AuthService {
     }
   }
 
+  private fun resolveWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+  }
+
   private suspend fun fetchInteractiveGoogleCredential(
     activity: Activity,
   ): Result<GoogleIdTokenCredential> {
-    val clientId =
-      runCatching { activity.getString(R.string.default_web_client_id).trim() }.getOrNull()
+    val clientId = resolveWebClientId(activity)
     if (clientId.isNullOrBlank()) {
       return Result.failure(
         IllegalStateException("إعدادات تسجيل الدخول عبر Google غير مكتملة (default_web_client_id)."),

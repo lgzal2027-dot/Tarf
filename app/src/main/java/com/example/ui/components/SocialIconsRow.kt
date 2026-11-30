@@ -33,7 +33,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.ui.theme.FacebookBlue
 import com.example.ui.theme.InstagramOrange
@@ -41,6 +43,7 @@ import com.example.ui.theme.InstagramPink
 import com.example.ui.theme.InstagramPurple
 import com.example.ui.theme.InstagramRed
 import com.example.ui.theme.InstagramYellow
+import com.example.ui.theme.LinkedInBlue
 import com.example.ui.theme.OtherLinkTeal
 import com.example.ui.theme.PromoPurpleGlow
 import com.example.ui.theme.SnapchatYellow
@@ -60,8 +63,10 @@ fun SocialIconsRow(
   modifier: Modifier = Modifier,
   iconSize: Dp = 28.dp,
   spacing: Dp = 5.dp,
+  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
 ) {
-  val visibleLinks = socialLinks.filter { it.url.isNotBlank() }
+  val visibleLinks =
+    SocialLinkValidator.filterSafeClickableLinks(socialLinks, extraAllowedPlatforms)
   if (visibleLinks.isEmpty()) return
   val effectiveIconSize = if (visibleLinks.size > 5) 24.dp else iconSize
   val effectiveSpacing = if (visibleLinks.size > 5) 4.dp else spacing
@@ -118,6 +123,7 @@ fun SocialPlatformIconButton(
           .background(XBlack)
           .border(width = 1.dp, color = Color.White.copy(alpha = 0.45f), shape = CircleShape)
       SocialPlatform.YOUTUBE -> Modifier.background(YouTubeRed)
+      SocialPlatform.LINKEDIN -> Modifier.background(LinkedInBlue)
       SocialPlatform.OTHER ->
         Modifier.background(
           Brush.linearGradient(colors = listOf(OtherLinkTeal, PromoPurpleGlow)),
@@ -144,6 +150,7 @@ fun SocialPlatformIconButton(
       SocialPlatform.FACEBOOK -> FacebookGlyph(Modifier.fillMaxSize(0.58f))
       SocialPlatform.X -> XGlyph(Modifier.fillMaxSize(0.52f))
       SocialPlatform.YOUTUBE -> YouTubeGlyph(Modifier.fillMaxSize(0.56f))
+      SocialPlatform.LINKEDIN -> LinkedInGlyph(Modifier.fillMaxSize(0.58f))
       SocialPlatform.OTHER ->
         Icon(
           imageVector = Icons.Filled.Language,
@@ -386,6 +393,42 @@ private fun YouTubeGlyph(modifier: Modifier = Modifier) {
         close()
       }
     drawPath(path = play, color = Color.White)
+  }
+}
+
+@Composable
+private fun LinkedInGlyph(modifier: Modifier = Modifier) {
+  Canvas(modifier = modifier) {
+    val w = size.width
+    val h = size.height
+    val strokeW = w * 0.16f
+    // Dot of 'i'
+    drawCircle(
+      color = Color.White,
+      radius = w * 0.09f,
+      center = Offset(w * 0.24f, h * 0.22f),
+    )
+    // Stem of 'i'
+    drawLine(
+      color = Color.White,
+      start = Offset(w * 0.24f, h * 0.42f),
+      end = Offset(w * 0.24f, h * 0.84f),
+      strokeWidth = strokeW,
+      cap = StrokeCap.Round,
+    )
+    // 'n' arch
+    val nPath =
+      Path().apply {
+        moveTo(w * 0.48f, h * 0.84f)
+        lineTo(w * 0.48f, h * 0.42f)
+        cubicTo(w * 0.56f, h * 0.34f, w * 0.82f, h * 0.36f, w * 0.82f, h * 0.56f)
+        lineTo(w * 0.82f, h * 0.84f)
+      }
+    drawPath(
+      path = nPath,
+      color = Color.White,
+      style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
   }
 }
 

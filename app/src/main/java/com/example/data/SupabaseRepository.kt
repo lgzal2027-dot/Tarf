@@ -5,7 +5,9 @@ import com.example.BuildConfig
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.model.normalizeExternalUrl
 import com.example.ui.ChatMessageItem
@@ -15,6 +17,8 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -81,6 +85,59 @@ interface AdsCloudRepository {
     recipientUid: String,
     body: String,
   ): Result<ChatMessageItem>
+
+  suspend fun fetchAllAdsForAdmin(): Result<List<AdvertiserAd>> = fetchAds()
+
+  suspend fun adminSaveAd(
+    editingAdId: String?,
+    ownerUid: String,
+    name: String,
+    country: String,
+    countryFlag: String,
+    description: String,
+    placement: com.example.model.AdPlacement,
+    isActive: Boolean,
+    isVerified: Boolean,
+    displayOrder: Int,
+    startsAtIso: String?,
+    endsAtIso: String?,
+    glowTheme: CardGlowTheme,
+    frameStyle: CardFrameStyle,
+    existingPhotoPath: String?,
+    newLocalPhotoUri: String?,
+    socialLinks: List<SocialLink>,
+  ): Result<AdvertiserAd> =
+    if (editingAdId == null) {
+      createAd(ownerUid, name, country, countryFlag, glowTheme, frameStyle, newLocalPhotoUri, socialLinks)
+    } else {
+      updateAd(
+        editingAdId,
+        ownerUid,
+        name,
+        country,
+        countryFlag,
+        glowTheme,
+        frameStyle,
+        existingPhotoPath,
+        newLocalPhotoUri,
+        socialLinks,
+      )
+    }
+
+  suspend fun adminDeleteAd(
+    adId: String,
+    photoPath: String?,
+  ): Result<Unit> = Result.failure(UnsupportedOperationException("Admin delete not supported"))
+
+  suspend fun adminSetAdActive(
+    adId: String,
+    isActive: Boolean,
+  ): Result<Unit> = Result.failure(UnsupportedOperationException("Admin toggle not supported"))
+
+  suspend fun adminSetAdDisplayOrder(
+    adId: String,
+    displayOrder: Int,
+  ): Result<Unit> = Result.failure(UnsupportedOperationException("Admin reorder not supported"))
 }
 
 private data class CachedSignedUrl(
@@ -94,6 +151,11 @@ class SupabaseAdsRepository(
   private val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AdsCloudRepository {
+
+  @Volatile
+  var extraAllowedPlatformsProvider: () -> List<CustomSocialPlatformRule> = { emptyList() }
+
+  private val writeMutex = Mutex()
 
   private val client: OkHttpClient =
     OkHttpClient.Builder()
@@ -310,8 +372,295 @@ class SupabaseAdsRepository(
             }
           }
 
-        val parsed = parseAdsArray(responseBody)
+        val parsed =
+          parseAdsArray(responseBody)
+            .filter { it.isVisibleAt() }
+            .sortedBy { it.displayOrder }
         attachSignedPhotoUrls(parsed, effectiveToken)
+      }
+    }
+
+  private suspend fun requireVerifiedAdminToken(forceRefresh: Boolean = false): String {
+    val user =
+      runCatching { Firebase.auth.currentUser }.getOrNull()
+        ?: throw SecurityException("يرجى تسجيل الدخول بحساب الأدمن الموثّق أولاً.")
+    val tokenResult =
+      runSuspendCatching { user.getIdToken(forceRefresh).await() }
+        .getOrElse { throw SecurityException("تعذر التحقق من صلاحيات الأدمن.") }
+    val token =
+      tokenResult?.token?.takeIf { it.isNotBlank() }
+        ?: throw SecurityException("تعذر قراءة رمز المصادقة للأدمن.")
+    val claims = tokenResult.claims
+    val isAdmin =
+      com.example.auth.FirebaseAuthService.isVerifiedAdminIdentity(
+        email = (claims["email"] as? String) ?: user.email,
+        emailVerified = (claims["email_verified"] as? Boolean) ?: user.isEmailVerified,
+        hasAdminCustomClaim = claims["admin"] == true,
+      )
+    if (!isAdmin) {
+      throw SecurityException("هذه العملية مخصصة لحساب الأدمن الرئيسي فقط.")
+    }
+    return token
+  }
+
+  private suspend fun <T> executeAdminAuthenticatedRequest(
+    block: suspend (bearerToken: String) -> T,
+  ): T {
+    val initialToken = requireVerifiedAdminToken(forceRefresh = false)
+    return try {
+      block(initialToken)
+    } catch (e: SupabaseHttpException) {
+      if (e.httpCode != 401) throw e
+      val refreshedToken = requireVerifiedAdminToken(forceRefresh = true)
+      block(refreshedToken)
+    }
+  }
+
+  override suspend fun fetchAllAdsForAdmin(): Result<List<AdvertiserAd>> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/ads")
+            .addQueryParameter("select", "*")
+            .addQueryParameter("order", "display_order.asc,created_at.desc")
+            .build()
+        val (token, body) =
+          executeAdminAuthenticatedRequest { bearer ->
+            val request = Request.Builder().url(url).get().applySupabaseHeaders(bearer).build()
+            bearer to executeRequest(request)
+          }
+        val parsed = parseAdsArray(body).sortedBy { it.displayOrder }
+        attachSignedPhotoUrls(parsed, token)
+      }
+    }
+
+  override suspend fun adminSaveAd(
+    editingAdId: String?,
+    ownerUid: String,
+    name: String,
+    country: String,
+    countryFlag: String,
+    description: String,
+    placement: com.example.model.AdPlacement,
+    isActive: Boolean,
+    isVerified: Boolean,
+    displayOrder: Int,
+    startsAtIso: String?,
+    endsAtIso: String?,
+    glowTheme: CardGlowTheme,
+    frameStyle: CardFrameStyle,
+    existingPhotoPath: String?,
+    newLocalPhotoUri: String?,
+    socialLinks: List<SocialLink>,
+  ): Result<AdvertiserAd> =
+    withContext(ioDispatcher) {
+      writeMutex.withLock {
+        runSuspendCatching {
+          validateUid(ownerUid)
+          val cleanAdId = editingAdId?.let { validateRecordId(it) }
+          val validatedLinks =
+            SocialLinkValidator
+              .validateSubmittedCardLinks(socialLinks, extraAllowedPlatformsProvider())
+              .getOrThrow()
+          val baseUrl = requireBaseHttpUrl()
+          var activeToken = requireVerifiedAdminToken(forceRefresh = false)
+          var hasRefreshed = false
+
+          var newlyUploadedPath: String? = null
+          if (isLocalPhotoUri(newLocalPhotoUri)) {
+            newlyUploadedPath =
+              try {
+                try {
+                  uploadPhotoToStorage(ownerUid, newLocalPhotoUri!!, activeToken)
+                } catch (e: SupabaseHttpException) {
+                  if (e.httpCode == 401 && !hasRefreshed) {
+                    hasRefreshed = true
+                    activeToken = requireVerifiedAdminToken(forceRefresh = true)
+                    uploadPhotoToStorage(ownerUid, newLocalPhotoUri!!, activeToken)
+                  } else {
+                    throw e
+                  }
+                }
+              } catch (e: Throwable) {
+                val reason = e.message?.takeIf { it.isNotBlank() } ?: "خطأ غير معروف"
+                throw IOException("تعذر رفع صورة الإعلان: $reason", e)
+              }
+          }
+
+          val finalPhotoPath = newlyUploadedPath ?: existingPhotoPath
+          val cleanStarts = startsAtIso?.trim()?.takeIf { it.isNotEmpty() }
+          val cleanEnds = endsAtIso?.trim()?.takeIf { it.isNotEmpty() }
+          val payload =
+            JSONObject().apply {
+              if (cleanAdId == null) {
+                put("owner_uid", ownerUid)
+              }
+              put("name", name.trim())
+              put("country", country.trim())
+              put("country_flag", countryFlag.trim())
+              put("description", description.trim().take(500))
+              put("placement", placement.key)
+              put("is_active", isActive)
+              put("is_verified", isVerified)
+              put("display_order", displayOrder.coerceIn(0, 10_000))
+              put("starts_at", cleanStarts ?: JSONObject.NULL)
+              put("ends_at", cleanEnds ?: JSONObject.NULL)
+              put("glow_theme", glowTheme.name)
+              put("frame_style", frameStyle.name)
+              put("photo_path", finalPhotoPath ?: JSONObject.NULL)
+              put("social_links", serializeSocialLinks(validatedLinks))
+            }
+
+          val url =
+            if (cleanAdId == null) {
+              baseUrl.newBuilder().addPathSegments("rest/v1/ads").build()
+            } else {
+              baseUrl
+                .newBuilder()
+                .addPathSegments("rest/v1/ads")
+                .addQueryParameter("id", "eq.$cleanAdId")
+                .build()
+            }
+          val payloadStr = payload.toString()
+
+          val responseBody =
+            try {
+              val buildReq: (String) -> Request = { bearer ->
+                val builder = Request.Builder().url(url)
+                if (cleanAdId == null) {
+                  builder.post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                } else {
+                  builder.patch(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                }
+                builder.applySupabaseHeaders(bearer, prefer = "return=representation").build()
+              }
+              try {
+                executeRequest(buildReq(activeToken))
+              } catch (e: SupabaseHttpException) {
+                if (e.httpCode == 401 && !hasRefreshed) {
+                  hasRefreshed = true
+                  activeToken = requireVerifiedAdminToken(forceRefresh = true)
+                  executeRequest(buildReq(activeToken))
+                } else {
+                  throw e
+                }
+              }
+            } catch (e: Throwable) {
+              if (newlyUploadedPath != null) {
+                runCatching { deleteStoragePhoto(newlyUploadedPath, activeToken) }
+              }
+              throw e
+            }
+
+          val saved =
+            parseAdsArray(responseBody).firstOrNull()
+              ?: throw IOException("لم يُرجع الخادم بيانات الإعلان المحفوظ.")
+
+          if (
+            newlyUploadedPath != null &&
+            !existingPhotoPath.isNullOrBlank() &&
+            existingPhotoPath != newlyUploadedPath
+          ) {
+            signedUrlCache.remove(existingPhotoPath)
+            runCatching { deleteStoragePhoto(existingPhotoPath, activeToken) }
+          }
+
+          attachSignedPhotoUrls(listOf(saved), activeToken).first()
+        }
+      }
+    }
+
+  override suspend fun adminDeleteAd(
+    adId: String,
+    photoPath: String?,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val cleanAdId = validateRecordId(adId)
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/ads")
+            .addQueryParameter("id", "eq.$cleanAdId")
+            .build()
+        val (activeToken, responseBody) =
+          executeAdminAuthenticatedRequest { token ->
+            val request =
+              Request.Builder()
+                .url(url)
+                .delete()
+                .applySupabaseHeaders(token, prefer = "return=representation")
+                .build()
+            token to executeRequest(request)
+          }
+        val deletedCount = runCatching { JSONArray(responseBody).length() }.getOrDefault(0)
+        if (deletedCount == 0) {
+          throw IOException("تعذر حذف الإعلان من الخادم.")
+        }
+        if (!photoPath.isNullOrBlank()) {
+          signedUrlCache.remove(photoPath)
+          runCatching { deleteStoragePhoto(photoPath, activeToken) }
+        }
+      }
+    }
+
+  override suspend fun adminSetAdActive(
+    adId: String,
+    isActive: Boolean,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val cleanAdId = validateRecordId(adId)
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/ads")
+            .addQueryParameter("id", "eq.$cleanAdId")
+            .build()
+        val payload = JSONObject().apply { put("is_active", isActive) }.toString()
+        executeAdminAuthenticatedRequest { token ->
+          val request =
+            Request.Builder()
+              .url(url)
+              .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+              .applySupabaseHeaders(token, prefer = "return=minimal")
+              .build()
+          executeRequest(request)
+        }
+        Unit
+      }
+    }
+
+  override suspend fun adminSetAdDisplayOrder(
+    adId: String,
+    displayOrder: Int,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val cleanAdId = validateRecordId(adId)
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/ads")
+            .addQueryParameter("id", "eq.$cleanAdId")
+            .build()
+        val payload = JSONObject().apply { put("display_order", displayOrder.coerceIn(0, 10_000)) }.toString()
+        executeAdminAuthenticatedRequest { token ->
+          val request =
+            Request.Builder()
+              .url(url)
+              .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+              .applySupabaseHeaders(token, prefer = "return=minimal")
+              .build()
+          executeRequest(request)
+        }
+        Unit
       }
     }
 
@@ -326,89 +675,95 @@ class SupabaseAdsRepository(
     socialLinks: List<SocialLink>,
   ): Result<AdvertiserAd> =
     withContext(ioDispatcher) {
-      runSuspendCatching {
-        validateUid(ownerUid)
-        val baseUrl = requireBaseHttpUrl()
-        var activeToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
-        var hasRefreshed = false
+      writeMutex.withLock {
+        runSuspendCatching {
+          validateUid(ownerUid)
+          val validatedLinks =
+            SocialLinkValidator
+              .validateSubmittedCardLinks(socialLinks, extraAllowedPlatformsProvider())
+              .getOrThrow()
+          val baseUrl = requireBaseHttpUrl()
+          var activeToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
+          var hasRefreshed = false
 
-        var uploadedPath: String? = null
-        if (isLocalPhotoUri(localPhotoUri)) {
-          uploadedPath =
-            try {
+          var uploadedPath: String? = null
+          if (isLocalPhotoUri(localPhotoUri)) {
+            uploadedPath =
               try {
-                uploadPhotoToStorage(ownerUid, localPhotoUri!!, activeToken)
-              } catch (e: SupabaseHttpException) {
-                if (e.httpCode == 401 && !hasRefreshed) {
-                  hasRefreshed = true
-                  activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+                try {
                   uploadPhotoToStorage(ownerUid, localPhotoUri!!, activeToken)
-                } else {
-                  throw e
+                } catch (e: SupabaseHttpException) {
+                  if (e.httpCode == 401 && !hasRefreshed) {
+                    hasRefreshed = true
+                    activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+                    uploadPhotoToStorage(ownerUid, localPhotoUri!!, activeToken)
+                  } else {
+                    throw e
+                  }
                 }
+              } catch (e: Throwable) {
+                val reason = e.message?.takeIf { it.isNotBlank() } ?: "خطأ غير معروف"
+                throw IOException("تعذر رفع الصورة: $reason", e)
               }
-            } catch (e: Throwable) {
-              val reason = e.message?.takeIf { it.isNotBlank() } ?: "خطأ غير معروف"
-              throw IOException("تعذر رفع الصورة: $reason", e)
-            }
-        }
-
-        val payload =
-          JSONObject().apply {
-            put("owner_uid", ownerUid)
-            put("name", name.trim())
-            put("country", country.trim())
-            put("country_flag", countryFlag.trim())
-            put("is_verified", false)
-            put("glow_theme", glowTheme.name)
-            put("frame_style", frameStyle.name)
-            if (uploadedPath != null) {
-              put("photo_path", uploadedPath)
-            } else {
-              put("photo_path", JSONObject.NULL)
-            }
-            put("social_links", serializeSocialLinks(socialLinks))
           }
 
-        val url = baseUrl.newBuilder().addPathSegments("rest/v1/ads").build()
-        val payloadStr = payload.toString()
+          val payload =
+            JSONObject().apply {
+              put("owner_uid", ownerUid)
+              put("name", name.trim())
+              put("country", country.trim())
+              put("country_flag", countryFlag.trim())
+              put("is_verified", false)
+              put("glow_theme", glowTheme.name)
+              put("frame_style", frameStyle.name)
+              if (uploadedPath != null) {
+                put("photo_path", uploadedPath)
+              } else {
+                put("photo_path", JSONObject.NULL)
+              }
+              put("social_links", serializeSocialLinks(validatedLinks))
+            }
 
-        val responseBody =
-          try {
+          val url = baseUrl.newBuilder().addPathSegments("rest/v1/ads").build()
+          val payloadStr = payload.toString()
+
+          val responseBody =
             try {
-              val request =
-                Request.Builder()
-                  .url(url)
-                  .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                  .applySupabaseHeaders(activeToken, prefer = "return=representation")
-                  .build()
-              executeRequest(request)
-            } catch (e: SupabaseHttpException) {
-              if (e.httpCode == 401 && !hasRefreshed) {
-                hasRefreshed = true
-                activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
-                val retryRequest =
+              try {
+                val request =
                   Request.Builder()
                     .url(url)
                     .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
                     .applySupabaseHeaders(activeToken, prefer = "return=representation")
                     .build()
-                executeRequest(retryRequest)
-              } else {
-                throw e
+                executeRequest(request)
+              } catch (e: SupabaseHttpException) {
+                if (e.httpCode == 401 && !hasRefreshed) {
+                  hasRefreshed = true
+                  activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+                  val retryRequest =
+                    Request.Builder()
+                      .url(url)
+                      .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                      .applySupabaseHeaders(activeToken, prefer = "return=representation")
+                      .build()
+                  executeRequest(retryRequest)
+                } else {
+                  throw e
+                }
               }
+            } catch (e: Throwable) {
+              if (uploadedPath != null) {
+                runCatching { deleteStoragePhoto(uploadedPath, activeToken) }
+              }
+              throw e
             }
-          } catch (e: Throwable) {
-            if (uploadedPath != null) {
-              runCatching { deleteStoragePhoto(uploadedPath, activeToken) }
-            }
-            throw e
-          }
 
-        val created =
-          parseAdsArray(responseBody).firstOrNull()
-            ?: throw IOException("لم يُرجع الخادم بيانات البطاقة المنشأة.")
-        attachSignedPhotoUrls(listOf(created), activeToken).first()
+          val created =
+            parseAdsArray(responseBody).firstOrNull()
+              ?: throw IOException("لم يُرجع الخادم بيانات البطاقة المنشأة.")
+          attachSignedPhotoUrls(listOf(created), activeToken).first()
+        }
       }
     }
 
@@ -425,106 +780,111 @@ class SupabaseAdsRepository(
     socialLinks: List<SocialLink>,
   ): Result<AdvertiserAd> =
     withContext(ioDispatcher) {
-      runSuspendCatching {
-        validateUid(ownerUid)
-        val cleanAdId = validateRecordId(adId)
+      writeMutex.withLock {
+        runSuspendCatching {
+          validateUid(ownerUid)
+          val cleanAdId = validateRecordId(adId)
+          val validatedLinks =
+            SocialLinkValidator
+              .validateSubmittedCardLinks(socialLinks, extraAllowedPlatformsProvider())
+              .getOrThrow()
 
-        val baseUrl = requireBaseHttpUrl()
-        var activeToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
-        var hasRefreshed = false
+          val baseUrl = requireBaseHttpUrl()
+          var activeToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
+          var hasRefreshed = false
 
-        var newlyUploadedPath: String? = null
-        if (isLocalPhotoUri(newLocalPhotoUri)) {
-          newlyUploadedPath =
-            try {
+          var newlyUploadedPath: String? = null
+          if (isLocalPhotoUri(newLocalPhotoUri)) {
+            newlyUploadedPath =
               try {
-                uploadPhotoToStorage(ownerUid, newLocalPhotoUri!!, activeToken)
-              } catch (e: SupabaseHttpException) {
-                if (e.httpCode == 401 && !hasRefreshed) {
-                  hasRefreshed = true
-                  activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+                try {
                   uploadPhotoToStorage(ownerUid, newLocalPhotoUri!!, activeToken)
-                } else {
-                  throw e
+                } catch (e: SupabaseHttpException) {
+                  if (e.httpCode == 401 && !hasRefreshed) {
+                    hasRefreshed = true
+                    activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+                    uploadPhotoToStorage(ownerUid, newLocalPhotoUri!!, activeToken)
+                  } else {
+                    throw e
+                  }
                 }
+              } catch (e: Throwable) {
+                val reason = e.message?.takeIf { it.isNotBlank() } ?: "خطأ غير معروف"
+                throw IOException("تعذر رفع الصورة: $reason", e)
               }
-            } catch (e: Throwable) {
-              val reason = e.message?.takeIf { it.isNotBlank() } ?: "خطأ غير معروف"
-              throw IOException("تعذر رفع الصورة: $reason", e)
-            }
-        }
-
-        val finalPhotoPath = newlyUploadedPath ?: existingPhotoPath
-        val payload =
-          JSONObject().apply {
-            put("name", name.trim())
-            put("country", country.trim())
-            put("country_flag", countryFlag.trim())
-            put("glow_theme", glowTheme.name)
-            put("frame_style", frameStyle.name)
-            if (finalPhotoPath != null) {
-              put("photo_path", finalPhotoPath)
-            } else {
-              put("photo_path", JSONObject.NULL)
-            }
-            put("social_links", serializeSocialLinks(socialLinks))
           }
 
-        val url =
-          baseUrl
-            .newBuilder()
-            .addPathSegments("rest/v1/ads")
-            .addQueryParameter("id", "eq.$cleanAdId")
-            .addQueryParameter("owner_uid", "eq.$ownerUid")
-            .build()
-        val payloadStr = payload.toString()
+          val finalPhotoPath = newlyUploadedPath ?: existingPhotoPath
+          // Regular users cannot alter glow_theme or frame_style (also enforced by DB trigger).
+          val payload =
+            JSONObject().apply {
+              put("name", name.trim())
+              put("country", country.trim())
+              put("country_flag", countryFlag.trim())
+              if (finalPhotoPath != null) {
+                put("photo_path", finalPhotoPath)
+              } else {
+                put("photo_path", JSONObject.NULL)
+              }
+              put("social_links", serializeSocialLinks(validatedLinks))
+            }
 
-        val responseBody =
-          try {
+          val url =
+            baseUrl
+              .newBuilder()
+              .addPathSegments("rest/v1/ads")
+              .addQueryParameter("id", "eq.$cleanAdId")
+              .addQueryParameter("owner_uid", "eq.$ownerUid")
+              .build()
+          val payloadStr = payload.toString()
+
+          val responseBody =
             try {
-              val request =
-                Request.Builder()
-                  .url(url)
-                  .patch(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                  .applySupabaseHeaders(activeToken, prefer = "return=representation")
-                  .build()
-              executeRequest(request)
-            } catch (e: SupabaseHttpException) {
-              if (e.httpCode == 401 && !hasRefreshed) {
-                hasRefreshed = true
-                activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
-                val retryRequest =
+              try {
+                val request =
                   Request.Builder()
                     .url(url)
                     .patch(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
                     .applySupabaseHeaders(activeToken, prefer = "return=representation")
                     .build()
-                executeRequest(retryRequest)
-              } else {
-                throw e
+                executeRequest(request)
+              } catch (e: SupabaseHttpException) {
+                if (e.httpCode == 401 && !hasRefreshed) {
+                  hasRefreshed = true
+                  activeToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+                  val retryRequest =
+                    Request.Builder()
+                      .url(url)
+                      .patch(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                      .applySupabaseHeaders(activeToken, prefer = "return=representation")
+                      .build()
+                  executeRequest(retryRequest)
+                } else {
+                  throw e
+                }
               }
+            } catch (e: Throwable) {
+              if (newlyUploadedPath != null) {
+                runCatching { deleteStoragePhoto(newlyUploadedPath, activeToken) }
+              }
+              throw e
             }
-          } catch (e: Throwable) {
-            if (newlyUploadedPath != null) {
-              runCatching { deleteStoragePhoto(newlyUploadedPath, activeToken) }
-            }
-            throw e
+
+          val updated =
+            parseAdsArray(responseBody).firstOrNull()
+              ?: throw IOException("تعذر تحديث البطاقة. تأكد من ملكيتك للبطاقة.")
+
+          if (
+            newlyUploadedPath != null &&
+            !existingPhotoPath.isNullOrBlank() &&
+            existingPhotoPath != newlyUploadedPath
+          ) {
+            signedUrlCache.remove(existingPhotoPath)
+            runCatching { deleteStoragePhoto(existingPhotoPath, activeToken) }
           }
 
-        val updated =
-          parseAdsArray(responseBody).firstOrNull()
-            ?: throw IOException("تعذر تحديث البطاقة. تأكد من ملكيتك للبطاقة.")
-
-        if (
-          newlyUploadedPath != null &&
-          !existingPhotoPath.isNullOrBlank() &&
-          existingPhotoPath != newlyUploadedPath
-        ) {
-          signedUrlCache.remove(existingPhotoPath)
-          runCatching { deleteStoragePhoto(existingPhotoPath, activeToken) }
+          attachSignedPhotoUrls(listOf(updated), activeToken).first()
         }
-
-        attachSignedPhotoUrls(listOf(updated), activeToken).first()
       }
     }
 
@@ -926,6 +1286,13 @@ class SupabaseAdsRepository(
             }
           }
 
+        val description = obj.optCleanString("description")
+        val placement = com.example.model.AdPlacement.fromKey(obj.optCleanString("placement"))
+        val isActive = if (obj.has("is_active") && !obj.isNull("is_active")) obj.optBoolean("is_active", true) else true
+        val displayOrder = if (obj.has("display_order") && !obj.isNull("display_order")) obj.optInt("display_order", 0) else 0
+        val startsAtIso = obj.optCleanString("starts_at").ifEmpty { null }
+        val endsAtIso = obj.optCleanString("ends_at").ifEmpty { null }
+
         add(
           AdvertiserAd(
             id = id,
@@ -939,6 +1306,12 @@ class SupabaseAdsRepository(
             photoPath = photoPath,
             customPhotoUri = null,
             socialLinks = links,
+            description = description,
+            placement = placement,
+            isActive = isActive,
+            displayOrder = displayOrder,
+            startsAtIso = startsAtIso,
+            endsAtIso = endsAtIso,
           ),
         )
       }

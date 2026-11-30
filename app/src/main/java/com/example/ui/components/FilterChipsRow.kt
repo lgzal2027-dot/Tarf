@@ -127,17 +127,18 @@ fun FilterChipsRow(
             .clip(CircleShape)
             .background(registerBrush)
             .clickable(role = Role.Button, onClick = onRegisterClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp)
             .testTag("register_button"),
         contentAlignment = Alignment.Center,
       ) {
         Text(
-          text = "تسجيل",
+          text = "+ إنشاء بطاقة تعارف",
           maxLines = 1,
           softWrap = false,
+          overflow = TextOverflow.Ellipsis,
           style =
             MaterialTheme.typography.labelLarge.copy(
-              fontSize = 13.sp,
+              fontSize = 12.5.sp,
               fontWeight = FontWeight.Bold,
               color = Color.White,
             ),

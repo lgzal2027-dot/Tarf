@@ -626,7 +626,7 @@ private fun ChoicePill(
 }
 
 @Composable
-private fun ToggleRow(
+internal fun ToggleRow(
   label: String,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
@@ -683,7 +683,7 @@ private fun SliderControlRow(
 }
 
 @Composable
-private fun ColorPickerRow(
+internal fun ColorPickerRow(
   label: String,
   selectedHex: String,
   fieldColors: TextFieldColors,
