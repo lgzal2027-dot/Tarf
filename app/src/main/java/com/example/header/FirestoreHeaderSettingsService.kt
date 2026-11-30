@@ -8,6 +8,7 @@ import com.example.auth.handleFirestoreError
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
@@ -273,6 +274,15 @@ class SupabaseAdminControlRepository(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AdminControlRepository {
 
+  private val firestoreDb: FirebaseFirestore? by lazy {
+    runCatching {
+      val databaseId = context.applicationContext.getString(R.string.firestore_database_id)
+      FirebaseFirestore.getInstance(databaseId)
+    }.onFailure { error ->
+      Log.w(TAG, "Firestore unavailable for admin design settings", error)
+    }.getOrNull()
+  }
+
   private val client: OkHttpClient =
     OkHttpClient.Builder()
       .connectTimeout(15, TimeUnit.SECONDS)
@@ -291,6 +301,9 @@ class SupabaseAdminControlRepository(
     message: String,
   ) : IOException(message)
 
+  private fun requireFirestore(): FirebaseFirestore =
+    firestoreDb ?: throw IllegalStateException("قاعدة البيانات السحابية غير متوفرة حالياً.")
+
   private fun requireBaseHttpUrl(): HttpUrl {
     if (
       normalizedBaseUrl.isBlank() ||
@@ -306,20 +319,6 @@ class SupabaseAdminControlRepository(
       if ("://" in normalizedBaseUrl) normalizedBaseUrl else "https://$normalizedBaseUrl"
     return candidate.toHttpUrlOrNull()
       ?: throw IllegalStateException("رابط الخادم SUPABASE_URL غير صالح.")
-  }
-
-  private fun anonFallbackBearerToken(): String? =
-    normalizedAnonKey.takeIf { it.count { ch -> ch == '.' } == 2 }
-
-  private suspend fun resolveReadBearerToken(): String? {
-    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
-    val firebaseToken =
-      if (user != null) {
-        runSuspendCatching { user.getIdToken(false).await()?.token }.getOrNull()
-      } else {
-        null
-      }
-    return firebaseToken?.takeIf { it.isNotBlank() } ?: anonFallbackBearerToken()
   }
 
   private suspend fun requireVerifiedAdminAuth(forceRefresh: Boolean = false): Pair<String, String> {
@@ -344,6 +343,8 @@ class SupabaseAdminControlRepository(
     }
     return user.uid to token
   }
+
+  private suspend fun requireVerifiedAdminUid(): String = requireVerifiedAdminAuth(forceRefresh = false).first
 
   private suspend fun <T> executeAdminRequest(
     block: suspend (adminUid: String, token: String) -> T,
@@ -411,6 +412,19 @@ class SupabaseAdminControlRepository(
     }
   }
 
+  private fun mapFirestoreAdminError(e: Exception): Exception {
+    if (e is FirebaseFirestoreException) {
+      return when (e.code) {
+        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+          SecurityException("تم رفض الوصول لإعدادات التصميم. تأكد من تسجيل الدخول بحساب الأدمن الموثّق.")
+        FirebaseFirestoreException.Code.UNAVAILABLE ->
+          IOException("تعذر الاتصال بقاعدة البيانات حالياً. تحقق من الإنترنت وحاول مجدداً.", e)
+        else -> IOException("تعذر مزامنة إعدادات التصميم (${e.code.name}).", e)
+      }
+    }
+    return e
+  }
+
   private data class SettingRow(
     val key: String,
     val config: JSONObject,
@@ -418,92 +432,75 @@ class SupabaseAdminControlRepository(
     val updatedByUid: String,
   )
 
-  private fun fetchSettingRows(
-    keys: List<String>,
-    bearerToken: String?,
-  ): Map<String, SettingRow> {
-    val baseUrl = requireBaseHttpUrl()
-    val inFilter = keys.joinToString(",", prefix = "in.(", postfix = ")")
-    val url =
-      baseUrl
-        .newBuilder()
-        .addPathSegments("rest/v1/app_design_settings")
-        .addQueryParameter("select", "setting_key,config,version,updated_by_uid,is_published")
-        .addQueryParameter("setting_key", inFilter)
-        .build()
-
-    val anonToken = anonFallbackBearerToken()
-    val body =
-      try {
-        executeRequest(Request.Builder().url(url).get().applySupabaseHeaders(bearerToken).build())
-      } catch (e: SupabaseHttpException) {
-        if (e.httpCode == 401 && bearerToken != anonToken) {
-          executeRequest(Request.Builder().url(url).get().applySupabaseHeaders(anonToken).build())
-        } else {
+  private suspend fun fetchFirestoreSettingRows(keys: List<String>): Map<String, SettingRow> {
+    val db = requireFirestore()
+    val result = LinkedHashMap<String, SettingRow>(keys.size)
+    for (key in keys) {
+      val path = "$COLLECTION_APP_DESIGN_SETTINGS/$key"
+      val snapshot =
+        try {
+          db.collection(COLLECTION_APP_DESIGN_SETTINGS).document(key).get().await()
+        } catch (e: CancellationException) {
           throw e
+        } catch (e: Exception) {
+          handleFirestoreError(e, OperationType.GET, path)
+          throw mapFirestoreAdminError(e)
         }
-      }
-
-    val arr = JSONArray(body)
-    return buildMap {
-      for (i in 0 until arr.length()) {
-        val obj = arr.optJSONObject(i) ?: continue
-        val key = obj.optString("setting_key", "").trim()
-        val cfg = obj.optJSONObject("config") ?: continue
-        if (key.isEmpty()) continue
-        put(
-          key,
-          SettingRow(
-            key = key,
-            config = cfg,
-            version = obj.optInt("version", 1).coerceAtLeast(1),
-            updatedByUid = obj.optString("updated_by_uid", "").trim(),
-          ),
+      if (!snapshot.exists()) continue
+      val configJson = snapshot.getString("configJson")?.trim().orEmpty()
+      if (configJson.isEmpty()) continue
+      val parsedConfig = runCatching { JSONObject(configJson) }.getOrNull() ?: continue
+      val version = (snapshot.get("version") as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+      val updatedByUid = snapshot.getString("updatedByUid")?.trim().orEmpty()
+      result[key] =
+        SettingRow(
+          key = key,
+          config = parsedConfig,
+          version = version,
+          updatedByUid = updatedByUid,
         )
-      }
     }
+    return result
   }
 
-  private fun upsertSettingRow(
+  private suspend fun upsertFirestoreSettingRow(
     key: String,
     isPublished: Boolean,
     config: JSONObject,
     version: Int,
     adminUid: String,
-    token: String,
   ) {
-    val baseUrl = requireBaseHttpUrl()
-    val url =
-      baseUrl
-        .newBuilder()
-        .addPathSegments("rest/v1/app_design_settings")
-        .addQueryParameter("on_conflict", "setting_key")
-        .build()
+    val db = requireFirestore()
+    val path = "$COLLECTION_APP_DESIGN_SETTINGS/$key"
     val payload =
-      JSONObject().apply {
-        put("setting_key", key)
-        put("is_published", isPublished)
-        put("config", config)
-        put("version", version.coerceAtLeast(1))
-        put("updated_by_uid", adminUid)
-      }
-    val request =
-      Request.Builder()
-        .url(url)
-        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        .applySupabaseHeaders(token, prefer = "resolution=merge-duplicates,return=minimal")
-        .build()
-    executeRequest(request)
+      hashMapOf<String, Any>(
+        "settingKey" to key,
+        "isPublished" to isPublished,
+        "configJson" to config.toString(),
+        "version" to version.coerceIn(1, 1_000_000),
+        "updatedByUid" to adminUid,
+        "updatedAt" to FieldValue.serverTimestamp(),
+      )
+    try {
+      db.collection(COLLECTION_APP_DESIGN_SETTINGS).document(key).set(payload).await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.WRITE, path)
+      throw mapFirestoreAdminError(e)
+    }
   }
 
   override suspend fun fetchPublishedDesign(): Result<PublishedAppDesign> =
     withContext(ioDispatcher) {
       runSuspendCatching {
-        val token = resolveReadBearerToken()
+        val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (currentUser == null || currentUser.uid.isBlank()) {
+          return@runSuspendCatching PublishedAppDesign()
+        }
         val rows =
-          fetchSettingRows(
+          fetchFirestoreSettingRows(
             listOf(KEY_HEADER_PUBLISHED, KEY_TICKER_PUBLISHED, KEY_CARD_POLICY),
-            token,
           )
         val header =
           rows[KEY_HEADER_PUBLISHED]?.let {
@@ -524,51 +521,49 @@ class SupabaseAdminControlRepository(
   override suspend fun fetchAdminWorkspace(): Result<AdminDesignWorkspace> =
     withContext(ioDispatcher) {
       runSuspendCatching {
-        executeAdminRequest { _, token ->
-          val rows =
-            fetchSettingRows(
-              listOf(
-                KEY_HEADER_PUBLISHED,
-                KEY_HEADER_DRAFT,
-                KEY_HEADER_PREVIOUS,
-                KEY_TICKER_PUBLISHED,
-                KEY_TICKER_DRAFT,
-                KEY_TICKER_PREVIOUS,
-                KEY_CARD_POLICY,
-              ),
-              token,
-            )
-          AdminDesignWorkspace(
-            publishedHeader =
-              rows[KEY_HEADER_PUBLISHED]?.let {
-                HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
-              } ?: HeaderDesignConfig.Default,
-            draftHeader =
-              rows[KEY_HEADER_DRAFT]?.let {
-                HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
-              },
-            previousHeader =
-              rows[KEY_HEADER_PREVIOUS]?.let {
-                HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
-              },
-            publishedTicker =
-              rows[KEY_TICKER_PUBLISHED]?.let {
-                TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
-              } ?: TickerConfig.Default,
-            draftTicker =
-              rows[KEY_TICKER_DRAFT]?.let {
-                TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
-              },
-            previousTicker =
-              rows[KEY_TICKER_PREVIOUS]?.let {
-                TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
-              },
-            publishedCardPolicy =
-              rows[KEY_CARD_POLICY]?.let {
-                CardPolicyConfig.fromJson(it.config, it.version, it.updatedByUid)
-              } ?: CardPolicyConfig.Default,
+        requireVerifiedAdminUid()
+        val rows =
+          fetchFirestoreSettingRows(
+            listOf(
+              KEY_HEADER_PUBLISHED,
+              KEY_HEADER_DRAFT,
+              KEY_HEADER_PREVIOUS,
+              KEY_TICKER_PUBLISHED,
+              KEY_TICKER_DRAFT,
+              KEY_TICKER_PREVIOUS,
+              KEY_CARD_POLICY,
+            ),
           )
-        }
+        AdminDesignWorkspace(
+          publishedHeader =
+            rows[KEY_HEADER_PUBLISHED]?.let {
+              HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
+            } ?: HeaderDesignConfig.Default,
+          draftHeader =
+            rows[KEY_HEADER_DRAFT]?.let {
+              HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
+            },
+          previousHeader =
+            rows[KEY_HEADER_PREVIOUS]?.let {
+              HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
+            },
+          publishedTicker =
+            rows[KEY_TICKER_PUBLISHED]?.let {
+              TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
+            } ?: TickerConfig.Default,
+          draftTicker =
+            rows[KEY_TICKER_DRAFT]?.let {
+              TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
+            },
+          previousTicker =
+            rows[KEY_TICKER_PREVIOUS]?.let {
+              TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
+            },
+          publishedCardPolicy =
+            rows[KEY_CARD_POLICY]?.let {
+              CardPolicyConfig.fromJson(it.config, it.version, it.updatedByUid)
+            } ?: CardPolicyConfig.Default,
+        )
       }
     }
 
@@ -576,21 +571,19 @@ class SupabaseAdminControlRepository(
     withContext(ioDispatcher) {
       runSuspendCatching {
         val safe = policy.sanitized()
-        executeAdminRequest { adminUid, token ->
-          val currentRows = runCatching { fetchSettingRows(listOf(KEY_CARD_POLICY), token) }.getOrDefault(emptyMap())
-          val currentVer = currentRows[KEY_CARD_POLICY]?.version ?: 0
-          val nextVer = max(currentVer, safe.version) + 1
-          val published = safe.copy(version = nextVer, updatedByUid = adminUid)
-          upsertSettingRow(
-            key = KEY_CARD_POLICY,
-            isPublished = true,
-            config = published.toJson(),
-            version = nextVer,
-            adminUid = adminUid,
-            token = token,
-          )
-          published
-        }
+        val adminUid = requireVerifiedAdminUid()
+        val currentRows = runCatching { fetchFirestoreSettingRows(listOf(KEY_CARD_POLICY)) }.getOrDefault(emptyMap())
+        val currentVer = currentRows[KEY_CARD_POLICY]?.version ?: 0
+        val nextVer = max(currentVer, safe.version) + 1
+        val published = safe.copy(version = nextVer, updatedByUid = adminUid)
+        upsertFirestoreSettingRow(
+          key = KEY_CARD_POLICY,
+          isPublished = true,
+          config = published.toJson(),
+          version = nextVer,
+          adminUid = adminUid,
+        )
+        published
       }
     }
 
@@ -598,17 +591,15 @@ class SupabaseAdminControlRepository(
     withContext(ioDispatcher) {
       runSuspendCatching {
         val safe = config.sanitized()
-        executeAdminRequest { adminUid, token ->
-          upsertSettingRow(
-            key = KEY_HEADER_DRAFT,
-            isPublished = false,
-            config = safe.toJson(),
-            version = safe.version,
-            adminUid = adminUid,
-            token = token,
-          )
-          safe.copy(updatedByUid = adminUid)
-        }
+        val adminUid = requireVerifiedAdminUid()
+        upsertFirestoreSettingRow(
+          key = KEY_HEADER_DRAFT,
+          isPublished = false,
+          config = safe.toJson(),
+          version = safe.version,
+          adminUid = adminUid,
+        )
+        safe.copy(updatedByUid = adminUid)
       }
     }
 
@@ -619,80 +610,73 @@ class SupabaseAdminControlRepository(
     withContext(ioDispatcher) {
       runSuspendCatching {
         val safe = config.sanitized()
-        executeAdminRequest { adminUid, token ->
-          val currentRows = runCatching { fetchSettingRows(listOf(KEY_HEADER_PUBLISHED), token) }.getOrDefault(emptyMap())
-          val remotePrev =
-            currentRows[KEY_HEADER_PUBLISHED]?.let {
-              HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
-            } ?: previousPublished.sanitized()
+        val adminUid = requireVerifiedAdminUid()
+        val currentRows = runCatching { fetchFirestoreSettingRows(listOf(KEY_HEADER_PUBLISHED)) }.getOrDefault(emptyMap())
+        val remotePrev =
+          currentRows[KEY_HEADER_PUBLISHED]?.let {
+            HeaderDesignConfig.fromJson(it.config, it.version, it.updatedByUid)
+          } ?: previousPublished.sanitized()
 
-          // Backup previous published design before overwriting
-          upsertSettingRow(
-            key = KEY_HEADER_PREVIOUS,
+        // Backup previous published design before overwriting
+        upsertFirestoreSettingRow(
+          key = KEY_HEADER_PREVIOUS,
+          isPublished = false,
+          config = remotePrev.toJson(),
+          version = remotePrev.version,
+          adminUid = adminUid,
+        )
+
+        val nextVersion = max(remotePrev.version, safe.version) + 1
+        val published = safe.copy(version = nextVersion, updatedByUid = adminUid)
+        upsertFirestoreSettingRow(
+          key = KEY_HEADER_PUBLISHED,
+          isPublished = true,
+          config = published.toJson(),
+          version = nextVersion,
+          adminUid = adminUid,
+        )
+        runCatching {
+          upsertFirestoreSettingRow(
+            key = KEY_HEADER_DRAFT,
             isPublished = false,
-            config = remotePrev.toJson(),
-            version = remotePrev.version,
-            adminUid = adminUid,
-            token = token,
-          )
-
-          val nextVersion = max(remotePrev.version, safe.version) + 1
-          val published = safe.copy(version = nextVersion, updatedByUid = adminUid)
-          upsertSettingRow(
-            key = KEY_HEADER_PUBLISHED,
-            isPublished = true,
             config = published.toJson(),
             version = nextVersion,
             adminUid = adminUid,
-            token = token,
           )
-          runCatching {
-            upsertSettingRow(
-              key = KEY_HEADER_DRAFT,
-              isPublished = false,
-              config = published.toJson(),
-              version = nextVersion,
-              adminUid = adminUid,
-              token = token,
-            )
-          }
-          published
         }
+        published
       }
     }
 
   override suspend fun restorePreviousHeader(): Result<HeaderDesignConfig> =
     withContext(ioDispatcher) {
       runSuspendCatching {
-        executeAdminRequest { adminUid, token ->
-          val rows = fetchSettingRows(listOf(KEY_HEADER_PREVIOUS, KEY_HEADER_PUBLISHED), token)
-          val prevRow =
-            rows[KEY_HEADER_PREVIOUS]
-              ?: throw IllegalStateException("لا توجد نسخة سابقة محفوظة للترويسة حتى الآن.")
-          val currentVersion = rows[KEY_HEADER_PUBLISHED]?.version ?: 1
-          val restoredVersion = currentVersion + 1
-          val restored =
-            HeaderDesignConfig.fromJson(prevRow.config, restoredVersion, adminUid)
-          upsertSettingRow(
-            key = KEY_HEADER_PUBLISHED,
-            isPublished = true,
+        val adminUid = requireVerifiedAdminUid()
+        val rows = fetchFirestoreSettingRows(listOf(KEY_HEADER_PREVIOUS, KEY_HEADER_PUBLISHED))
+        val prevRow =
+          rows[KEY_HEADER_PREVIOUS]
+            ?: throw IllegalStateException("لا توجد نسخة سابقة محفوظة للترويسة حتى الآن.")
+        val currentVersion = rows[KEY_HEADER_PUBLISHED]?.version ?: 1
+        val restoredVersion = currentVersion + 1
+        val restored =
+          HeaderDesignConfig.fromJson(prevRow.config, restoredVersion, adminUid)
+        upsertFirestoreSettingRow(
+          key = KEY_HEADER_PUBLISHED,
+          isPublished = true,
+          config = restored.toJson(),
+          version = restoredVersion,
+          adminUid = adminUid,
+        )
+        runCatching {
+          upsertFirestoreSettingRow(
+            key = KEY_HEADER_DRAFT,
+            isPublished = false,
             config = restored.toJson(),
             version = restoredVersion,
             adminUid = adminUid,
-            token = token,
           )
-          runCatching {
-            upsertSettingRow(
-              key = KEY_HEADER_DRAFT,
-              isPublished = false,
-              config = restored.toJson(),
-              version = restoredVersion,
-              adminUid = adminUid,
-              token = token,
-            )
-          }
-          restored
         }
+        restored
       }
     }
 
@@ -700,17 +684,15 @@ class SupabaseAdminControlRepository(
     withContext(ioDispatcher) {
       runSuspendCatching {
         val safe = config.sanitized()
-        executeAdminRequest { adminUid, token ->
-          upsertSettingRow(
-            key = KEY_TICKER_DRAFT,
-            isPublished = false,
-            config = safe.toJson(),
-            version = safe.version,
-            adminUid = adminUid,
-            token = token,
-          )
-          safe.copy(updatedByUid = adminUid)
-        }
+        val adminUid = requireVerifiedAdminUid()
+        upsertFirestoreSettingRow(
+          key = KEY_TICKER_DRAFT,
+          isPublished = false,
+          config = safe.toJson(),
+          version = safe.version,
+          adminUid = adminUid,
+        )
+        safe.copy(updatedByUid = adminUid)
       }
     }
 
@@ -721,78 +703,71 @@ class SupabaseAdminControlRepository(
     withContext(ioDispatcher) {
       runSuspendCatching {
         val safe = config.sanitized()
-        executeAdminRequest { adminUid, token ->
-          val currentRows = runCatching { fetchSettingRows(listOf(KEY_TICKER_PUBLISHED), token) }.getOrDefault(emptyMap())
-          val remotePrev =
-            currentRows[KEY_TICKER_PUBLISHED]?.let {
-              TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
-            } ?: previousPublished.sanitized()
+        val adminUid = requireVerifiedAdminUid()
+        val currentRows = runCatching { fetchFirestoreSettingRows(listOf(KEY_TICKER_PUBLISHED)) }.getOrDefault(emptyMap())
+        val remotePrev =
+          currentRows[KEY_TICKER_PUBLISHED]?.let {
+            TickerConfig.fromJson(it.config, it.version, it.updatedByUid)
+          } ?: previousPublished.sanitized()
 
-          upsertSettingRow(
-            key = KEY_TICKER_PREVIOUS,
+        upsertFirestoreSettingRow(
+          key = KEY_TICKER_PREVIOUS,
+          isPublished = false,
+          config = remotePrev.toJson(),
+          version = remotePrev.version,
+          adminUid = adminUid,
+        )
+
+        val nextVersion = max(remotePrev.version, safe.version) + 1
+        val published = safe.copy(version = nextVersion, updatedByUid = adminUid)
+        upsertFirestoreSettingRow(
+          key = KEY_TICKER_PUBLISHED,
+          isPublished = true,
+          config = published.toJson(),
+          version = nextVersion,
+          adminUid = adminUid,
+        )
+        runCatching {
+          upsertFirestoreSettingRow(
+            key = KEY_TICKER_DRAFT,
             isPublished = false,
-            config = remotePrev.toJson(),
-            version = remotePrev.version,
-            adminUid = adminUid,
-            token = token,
-          )
-
-          val nextVersion = max(remotePrev.version, safe.version) + 1
-          val published = safe.copy(version = nextVersion, updatedByUid = adminUid)
-          upsertSettingRow(
-            key = KEY_TICKER_PUBLISHED,
-            isPublished = true,
             config = published.toJson(),
             version = nextVersion,
             adminUid = adminUid,
-            token = token,
           )
-          runCatching {
-            upsertSettingRow(
-              key = KEY_TICKER_DRAFT,
-              isPublished = false,
-              config = published.toJson(),
-              version = nextVersion,
-              adminUid = adminUid,
-              token = token,
-            )
-          }
-          published
         }
+        published
       }
     }
 
   override suspend fun restorePreviousTicker(): Result<TickerConfig> =
     withContext(ioDispatcher) {
       runSuspendCatching {
-        executeAdminRequest { adminUid, token ->
-          val rows = fetchSettingRows(listOf(KEY_TICKER_PREVIOUS, KEY_TICKER_PUBLISHED), token)
-          val prevRow =
-            rows[KEY_TICKER_PREVIOUS]
-              ?: throw IllegalStateException("لا توجد نسخة سابقة محفوظة للشريط النصي حتى الآن.")
-          val currentVersion = rows[KEY_TICKER_PUBLISHED]?.version ?: 1
-          val restoredVersion = currentVersion + 1
-          val restored = TickerConfig.fromJson(prevRow.config, restoredVersion, adminUid)
-          upsertSettingRow(
-            key = KEY_TICKER_PUBLISHED,
-            isPublished = true,
+        val adminUid = requireVerifiedAdminUid()
+        val rows = fetchFirestoreSettingRows(listOf(KEY_TICKER_PREVIOUS, KEY_TICKER_PUBLISHED))
+        val prevRow =
+          rows[KEY_TICKER_PREVIOUS]
+            ?: throw IllegalStateException("لا توجد نسخة سابقة محفوظة للشريط النصي حتى الآن.")
+        val currentVersion = rows[KEY_TICKER_PUBLISHED]?.version ?: 1
+        val restoredVersion = currentVersion + 1
+        val restored = TickerConfig.fromJson(prevRow.config, restoredVersion, adminUid)
+        upsertFirestoreSettingRow(
+          key = KEY_TICKER_PUBLISHED,
+          isPublished = true,
+          config = restored.toJson(),
+          version = restoredVersion,
+          adminUid = adminUid,
+        )
+        runCatching {
+          upsertFirestoreSettingRow(
+            key = KEY_TICKER_DRAFT,
+            isPublished = false,
             config = restored.toJson(),
             version = restoredVersion,
             adminUid = adminUid,
-            token = token,
           )
-          runCatching {
-            upsertSettingRow(
-              key = KEY_TICKER_DRAFT,
-              isPublished = false,
-              config = restored.toJson(),
-              version = restoredVersion,
-              adminUid = adminUid,
-              token = token,
-            )
-          }
-          restored
         }
+        restored
       }
     }
 
@@ -877,35 +852,38 @@ class SupabaseAdminControlRepository(
             nineSliceInsets = analysis.nineSliceInsets,
           ).sanitized()
 
+        // Optional metadata mirror to Supabase header_frame_assets (non-blocking if table permissions are absent)
         val assetId =
-          executeAdminRequest { adminUid, token ->
-            val baseUrl = requireBaseHttpUrl()
-            val url = baseUrl.newBuilder().addPathSegments("rest/v1/header_frame_assets").build()
-            val payload =
-              JSONObject().apply {
-                put("original_path", originalUpload.storagePath)
-                put("original_url", originalUpload.publicHttpsUrl)
-                put("processed_path", processedUpload.storagePath)
-                put("processed_url", processedUpload.publicHttpsUrl)
-                put("detected_part", analysis.detectedPart.key)
-                put("description_hint", safeConfig.descriptionHint)
-                put("nine_slice_insets", safeConfig.nineSliceInsets.toJson())
-                put("tint_color_hex", if (safeConfig.tintEnabled) safeConfig.tintColorHex else JSONObject.NULL)
-                put("opacity", safeConfig.opacity.toDouble())
-                put("thickness_scale", safeConfig.thicknessScale.toDouble())
-                put("is_active", true)
-                put("created_by_uid", adminUid)
-              }
-            val request =
-              Request.Builder()
-                .url(url)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .applySupabaseHeaders(token, prefer = "return=representation")
-                .build()
-            val body = executeRequest(request)
-            runCatching { JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } }
-              .getOrNull()
-          }
+          runCatching {
+            executeAdminRequest { adminUid, token ->
+              val baseUrl = requireBaseHttpUrl()
+              val url = baseUrl.newBuilder().addPathSegments("rest/v1/header_frame_assets").build()
+              val payload =
+                JSONObject().apply {
+                  put("original_path", originalUpload.storagePath)
+                  put("original_url", originalUpload.publicHttpsUrl)
+                  put("processed_path", processedUpload.storagePath)
+                  put("processed_url", processedUpload.publicHttpsUrl)
+                  put("detected_part", analysis.detectedPart.key)
+                  put("description_hint", safeConfig.descriptionHint)
+                  put("nine_slice_insets", safeConfig.nineSliceInsets.toJson())
+                  put("tint_color_hex", if (safeConfig.tintEnabled) safeConfig.tintColorHex else JSONObject.NULL)
+                  put("opacity", safeConfig.opacity.toDouble())
+                  put("thickness_scale", safeConfig.thicknessScale.toDouble())
+                  put("is_active", true)
+                  put("created_by_uid", adminUid)
+                }
+              val request =
+                Request.Builder()
+                  .url(url)
+                  .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                  .applySupabaseHeaders(token, prefer = "return=representation")
+                  .build()
+              val body = executeRequest(request)
+              runCatching { JSONArray(body).optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() } }
+                .getOrNull()
+            }
+          }.getOrNull() ?: "frame_${UUID.randomUUID()}"
 
         safeConfig.copy(assetId = assetId)
       }
@@ -921,6 +899,8 @@ class SupabaseAdminControlRepository(
     }
 
   companion object {
+    private const val TAG = "AdminControlRepo"
+    const val COLLECTION_APP_DESIGN_SETTINGS = "app_design_settings"
     private const val STORAGE_BUCKET = "public-assets"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     const val KEY_HEADER_PUBLISHED = "header"

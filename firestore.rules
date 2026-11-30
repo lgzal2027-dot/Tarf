@@ -253,5 +253,47 @@ service cloud.firestore {
       allow create, update: if isAdmin() && isValidHeaderSettings(incoming());
       allow delete: if isAdmin();
     }
+
+    function isPublishedDesignKey(key) {
+      return key in ['header', 'ticker', 'card_policy'];
+    }
+
+    function isAdminOnlyDesignKey(key) {
+      return key in ['header_draft', 'header_previous', 'ticker_draft', 'ticker_previous'];
+    }
+
+    function isAllowedDesignKey(key) {
+      return isPublishedDesignKey(key) || isAdminOnlyDesignKey(key);
+    }
+
+    function isValidAppDesignSetting(data, settingKey) {
+      return isAllowedDesignKey(settingKey) &&
+             data.keys().hasAll(['settingKey', 'isPublished', 'configJson', 'version', 'updatedByUid', 'updatedAt']) &&
+             data.keys().hasOnly(['settingKey', 'isPublished', 'configJson', 'version', 'updatedByUid', 'updatedAt']) &&
+             data.settingKey is string &&
+             data.settingKey == settingKey &&
+             data.isPublished is bool &&
+             data.isPublished == isPublishedDesignKey(settingKey) &&
+             data.configJson is string &&
+             data.configJson.size() >= 2 &&
+             data.configJson.size() <= 100000 &&
+             data.version is int &&
+             data.version >= 1 &&
+             data.version <= 1000000 &&
+             data.updatedByUid is string &&
+             data.updatedByUid == request.auth.uid &&
+             isValidId(data.updatedByUid) &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // Central Admin Control Center design settings (header, ticker, card policy + drafts & backups)
+    match /app_design_settings/{settingKey} {
+      allow get: if (isPublishedDesignKey(settingKey) && isSignedIn()) ||
+                    (isAdminOnlyDesignKey(settingKey) && isAdmin());
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidAppDesignSetting(incoming(), settingKey);
+      allow delete: if isAdmin() && isAdminOnlyDesignKey(settingKey);
+    }
   }
 }

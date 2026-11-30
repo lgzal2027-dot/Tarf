@@ -15,8 +15,8 @@ android {
     applicationId = "com.taaruf.app.idihit"
     minSdk = 24
     targetSdk = 36
-    versionCode = 16
-    versionName = "16.0"
+    versionCode = 18
+    versionName = "18.0"
     androidResources {
       localeFilters += listOf("ar", "en")
     }

@@ -122,6 +122,55 @@
         "updatedAt",
         "updatedByUid"
       ]
+    },
+    "AppDesignSetting": {
+      "title": "AppDesignSetting",
+      "description": "Admin Control Center design settings stored at app_design_settings/{settingKey} (published keys: header, ticker, card_policy readable by authenticated users; admin-only keys: header_draft, header_previous, ticker_draft, ticker_previous).",
+      "type": "object",
+      "properties": {
+        "settingKey": {
+          "type": "string",
+          "enum": [
+            "header",
+            "header_draft",
+            "header_previous",
+            "ticker",
+            "ticker_draft",
+            "ticker_previous",
+            "card_policy"
+          ],
+          "description": "Allowlisted setting key matching the document ID."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "True for published keys (header, ticker, card_policy), false for draft and previous backup keys."
+        },
+        "configJson": {
+          "type": "string",
+          "description": "Serialized JSON string of HeaderDesignConfig, TickerConfig, or CardPolicyConfig (2 to 100000 chars)."
+        },
+        "version": {
+          "type": "integer",
+          "description": "Monotonically increasing revision number (1 to 1000000)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified admin who saved or published this setting."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "settingKey",
+        "isPublished",
+        "configJson",
+        "version",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -142,6 +191,12 @@
         "$ref": "#/entities/HeaderSettings"
       },
       "description": "Unpublished draft header styling readable and writable exclusively by admins with Firebase custom claim admin=true."
+    },
+    "/app_design_settings/{settingKey}": {
+      "schema": {
+        "$ref": "#/entities/AppDesignSetting"
+      },
+      "description": "Central Admin Control Center design settings (header, ticker, card policy, drafts, and previous backups). Published keys readable by signed-in users; drafts/backups and all writes strictly admin-only."
     }
   }
 }

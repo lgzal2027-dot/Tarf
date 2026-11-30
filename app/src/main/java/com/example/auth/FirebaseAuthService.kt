@@ -317,9 +317,16 @@ class FirebaseAuthService : AuthService {
   }
 
   private fun resolveWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+    val packages = listOf(context.packageName, "com.example").distinct()
+    for (pkg in packages) {
+      val resId = context.resources.getIdentifier("default_web_client_id", "string", pkg)
+      if (resId != 0) {
+        val resolved =
+          runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (resolved != null) return resolved
+      }
+    }
+    return DEFAULT_WEB_CLIENT_ID
   }
 
   private suspend fun fetchInteractiveGoogleCredential(
@@ -522,6 +529,8 @@ class FirebaseAuthService : AuthService {
   companion object {
     private const val TAG = "Auth"
     const val BOOTSTRAP_ADMIN_EMAIL = "lgzal2027@gmail.com"
+    private const val DEFAULT_WEB_CLIENT_ID =
+      "295164427681-41ojhf4hpk5naqsm6pd4js8a2pnaohsn.apps.googleusercontent.com"
 
     fun isVerifiedAdminIdentity(
       email: String?,

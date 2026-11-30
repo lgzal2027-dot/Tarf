@@ -501,3 +501,153 @@ test("10. Bootstrap admin email lgzal2027@gmail.com: allowed when email_verified
       .set(validHeaderPayload("unverified_owner_uid", { titleText: "تزوير", version: 2 }))
   );
 });
+
+function validAppDesignPayload(settingKey, adminUid, isPublished, overrides = {}) {
+  const now = new Date(Date.now() - 1000);
+  return {
+    settingKey,
+    isPublished,
+    configJson: JSON.stringify({ titleText: "تعارف", version: 1 }),
+    version: 1,
+    updatedByUid: adminUid,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test("11. app_design_settings: unauthenticated blocked, regular user can only get published keys (no list/drafts/writes)", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", ADMIN_UID, true));
+    await db
+      .collection("app_design_settings")
+      .doc("ticker")
+      .set(validAppDesignPayload("ticker", ADMIN_UID, true));
+    await db
+      .collection("app_design_settings")
+      .doc("card_policy")
+      .set(validAppDesignPayload("card_policy", ADMIN_UID, true));
+    await db
+      .collection("app_design_settings")
+      .doc("header_draft")
+      .set(validAppDesignPayload("header_draft", ADMIN_UID, false));
+  });
+
+  // Unauthenticated denied everything
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("app_design_settings").doc("header").get());
+  await assertFails(unauthDb.collection("app_design_settings").get());
+
+  // Regular authenticated user can get published keys, cannot get drafts/previous, cannot list, cannot write
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: ALICE_EMAIL, email_verified: true })
+    .firestore();
+  await assertSucceeds(aliceDb.collection("app_design_settings").doc("header").get());
+  await assertSucceeds(aliceDb.collection("app_design_settings").doc("ticker").get());
+  await assertSucceeds(aliceDb.collection("app_design_settings").doc("card_policy").get());
+  await assertFails(aliceDb.collection("app_design_settings").doc("header_draft").get());
+  await assertFails(aliceDb.collection("app_design_settings").doc("header_previous").get());
+  await assertFails(aliceDb.collection("app_design_settings").get());
+  await assertFails(
+    aliceDb
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", ALICE_UID, true))
+  );
+});
+
+test("12. app_design_settings: verified admin (claim or lgzal2027@gmail.com) can read/write valid settings; invalid payloads and unknown keys denied", async () => {
+  const OWNER_UID = "owner_uid_lgzal";
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, {
+      email: "lgzal2027@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  // Admin can write & read all 7 allowlisted keys
+  await assertSucceeds(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header_draft")
+      .set(validAppDesignPayload("header_draft", OWNER_UID, false))
+  );
+  await assertSucceeds(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header_previous")
+      .set(validAppDesignPayload("header_previous", OWNER_UID, false))
+  );
+  await assertSucceeds(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", OWNER_UID, true, { version: 2 }))
+  );
+  await assertSucceeds(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("ticker_draft")
+      .set(validAppDesignPayload("ticker_draft", OWNER_UID, false))
+  );
+  await assertSucceeds(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("ticker")
+      .set(validAppDesignPayload("ticker", OWNER_UID, true))
+  );
+  await assertSucceeds(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("card_policy")
+      .set(validAppDesignPayload("card_policy", OWNER_UID, true))
+  );
+  await assertSucceeds(ownerDb.collection("app_design_settings").doc("header_draft").get());
+  await assertSucceeds(ownerDb.collection("app_design_settings").doc("header_draft").delete());
+
+  // Cannot delete published keys
+  await assertFails(ownerDb.collection("app_design_settings").doc("header").delete());
+
+  // Unknown key denied
+  await assertFails(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("arbitrary_key")
+      .set(validAppDesignPayload("arbitrary_key", OWNER_UID, true))
+  );
+
+  // Mismatched isPublished denied
+  await assertFails(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", OWNER_UID, false))
+  );
+
+  // Spoofed updatedByUid denied
+  await assertFails(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", ALICE_UID, true))
+  );
+
+  // Future timestamp denied
+  await assertFails(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", OWNER_UID, true, { updatedAt: new Date(Date.now() + 60000) }))
+  );
+
+  // Extra injected field denied
+  await assertFails(
+    ownerDb
+      .collection("app_design_settings")
+      .doc("header")
+      .set(validAppDesignPayload("header", OWNER_UID, true, { extraField: "evil" }))
+  );
+});

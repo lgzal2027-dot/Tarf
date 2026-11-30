@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -28,19 +29,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +50,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.header.HeaderConfig
 import com.example.header.HeaderSettingsUiState
 import com.example.ui.theme.CyanFrameStart
@@ -97,7 +97,6 @@ private enum class HeaderStudioTab(val labelAr: String, val tag: String) {
   BACKGROUND("الخلفية", "header_tab_background"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminHeaderStudioModal(
   uiState: HeaderSettingsUiState,
@@ -111,12 +110,6 @@ fun AdminHeaderStudioModal(
   onResetToDefault: () -> Unit,
   onRevertUnpublished: () -> Unit,
 ) {
-  val currentIsBusy by rememberUpdatedState(uiState.isBusy)
-  val sheetState =
-    rememberModalBottomSheetState(
-      skipPartiallyExpanded = true,
-      confirmValueChange = { !currentIsBusy },
-    )
   var activeTab by remember { mutableStateOf(HeaderStudioTab.PRESETS) }
 
   // Zero-permission Android Photo Picker (Google Play compliant)
@@ -138,23 +131,35 @@ fun AdminHeaderStudioModal(
       cursorColor = CyanFrameStart,
     )
 
-  ModalBottomSheet(
-    onDismissRequest = { if (!uiState.isBusy) onDismiss() },
-    sheetState = sheetState,
-    containerColor = MidnightBottom,
-    contentColor = Color.White,
-    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+  Dialog(
+    onDismissRequest = {},
+    properties =
+      DialogProperties(
+        usePlatformDefaultWidth = false,
+        dismissOnBackPress = false,
+        dismissOnClickOutside = false,
+      ),
   ) {
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .navigationBarsPadding()
-          .imePadding()
-          .padding(horizontal = 16.dp)
-          .padding(bottom = 18.dp)
-          .testTag("admin_header_studio_modal"),
+    Box(
+      modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+      contentAlignment = Alignment.BottomCenter,
     ) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MidnightBottom,
+        contentColor = Color.White,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+      ) {
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .navigationBarsPadding()
+              .imePadding()
+              .padding(horizontal = 16.dp)
+              .padding(top = 12.dp, bottom = 18.dp)
+              .testTag("admin_header_studio_modal"),
+        ) {
       // Top title row
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -483,13 +488,14 @@ fun AdminHeaderStudioModal(
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = VibrantPink,
           )
+            }
+          }
         }
       }
     }
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminControlCenterModal(
   uiState: AdminControlUiState,
@@ -561,12 +567,7 @@ fun AdminControlCenterModal(
 ) {
   if (!uiState.isAdmin) return
 
-  val isBusyNow by rememberUpdatedState(uiState.isBusy || uiState.isUploadingAsset)
-  val sheetState =
-    rememberModalBottomSheetState(
-      skipPartiallyExpanded = true,
-      confirmValueChange = { !isBusyNow },
-    )
+  val isBusyNow = uiState.isBusy || uiState.isUploadingAsset
 
   val fieldColors =
     OutlinedTextFieldDefaults.colors(
@@ -579,24 +580,36 @@ fun AdminControlCenterModal(
       cursorColor = CyanFrameStart,
     )
 
-  ModalBottomSheet(
-    onDismissRequest = { if (!isBusyNow) onDismiss() },
-    sheetState = sheetState,
-    containerColor = MidnightBottom,
-    contentColor = Color.White,
-    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+  Dialog(
+    onDismissRequest = {},
+    properties =
+      DialogProperties(
+        usePlatformDefaultWidth = false,
+        dismissOnBackPress = false,
+        dismissOnClickOutside = false,
+      ),
   ) {
-    Column(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .fillMaxHeight(0.92f)
-          .navigationBarsPadding()
-          .imePadding()
-          .padding(horizontal = 16.dp)
-          .padding(bottom = 16.dp)
-          .testTag("admin_control_center_modal"),
+    Box(
+      modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)),
+      contentAlignment = Alignment.BottomCenter,
     ) {
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MidnightBottom,
+        contentColor = Color.White,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+      ) {
+        Column(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .fillMaxHeight(0.92f)
+              .navigationBarsPadding()
+              .imePadding()
+              .padding(horizontal = 16.dp)
+              .padding(top = 12.dp, bottom = 16.dp)
+              .testTag("admin_control_center_modal"),
+        ) {
       // Top Title Bar
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -761,6 +774,8 @@ fun AdminControlCenterModal(
               onRemoveExtraSocialPlatform = onRemoveExtraSocialPlatform,
               onPublishCardPolicy = onPublishCardPolicy,
             )
+            }
+          }
         }
       }
     }
