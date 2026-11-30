@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -372,7 +372,7 @@ fun RegisterModal(
               contentAlignment = Alignment.Center,
             ) {
               Icon(
-                imageVector = AppIcons.AddAPhoto,
+                imageVector = TarfIcons.AddAPhoto,
                 contentDescription = "رفع صورة",
                 tint = Color.White,
                 modifier = Modifier.size(22.dp),
@@ -551,7 +551,7 @@ fun RegisterModal(
                       )
                     else ->
                       Icon(
-                        imageVector = AppIcons.Link,
+                        imageVector = TarfIcons.Link,
                         contentDescription = null,
                         tint = Color.White.copy(alpha = 0.55f),
                         modifier = Modifier.size(20.dp),
@@ -574,7 +574,7 @@ fun RegisterModal(
                         modifier = Modifier.testTag("remove_social_input_$index"),
                       ) {
                         Icon(
-                          imageVector = AppIcons.DeleteOutline,
+                          imageVector = TarfIcons.DeleteOutline,
                           contentDescription = "حذف الرابط",
                           tint = VibrantPink,
                         )

@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -113,7 +113,7 @@ internal fun CountryPickerDialog(
         ) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-              imageVector = AppIcons.Public,
+              imageVector = TarfIcons.Public,
               contentDescription = null,
               tint = CyanFrameStart,
               modifier = Modifier.size(22.dp),
@@ -295,7 +295,7 @@ internal fun FramePickerDialog(
         ) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-              imageVector = AppIcons.Style,
+              imageVector = TarfIcons.Style,
               contentDescription = null,
               tint = WarmAmber,
               modifier = Modifier.size(22.dp),

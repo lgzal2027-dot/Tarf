@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -141,7 +141,7 @@ fun AccountAuthModal(
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(
             imageVector =
-              if (uiState.currentUser != null) AppIcons.VerifiedUser else Icons.Filled.AccountCircle,
+              if (uiState.currentUser != null) TarfIcons.VerifiedUser else Icons.Filled.AccountCircle,
             contentDescription = null,
             tint = if (uiState.currentUser != null) CyanFrameStart else PromoPurpleGlow,
             modifier = Modifier.size(26.dp),

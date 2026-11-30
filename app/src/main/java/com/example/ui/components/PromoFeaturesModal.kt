@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,19 +97,19 @@ fun PromoFeaturesModal(
 
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FeatureItemRow(
-          icon = AppIcons.Verified,
+          icon = TarfIcons.Verified,
           accent = CyanFrameStart,
           title = "شارة التوثيق الزرقاء",
           subtitle = "تميّز بعلامة التوثيق بجانب اسمك لزيادة الثقة والتفاعل.",
         )
         FeatureItemRow(
-          icon = AppIcons.AutoAwesome,
+          icon = TarfIcons.AutoAwesome,
           accent = PromoPurpleGlow,
           title = "إطارات نيون متوهجة",
           subtitle = "اختر لون الإطار المتوهج الخاص ببطاقتك لجذب الانتباه فوراً.",
         )
         FeatureItemRow(
-          icon = AppIcons.FlashOn,
+          icon = TarfIcons.FlashOn,
           accent = WarmAmber,
           title = "تثبيت في الصف الأول",
           subtitle = "ظهور فوري في أعلى شبكة المعلنين مع دعم جميع منصات التواصل.",

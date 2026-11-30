@@ -78,7 +78,7 @@ val OtherLinkTeal = Color(0xFF0EA5E9)
  * Lightweight built-in Material Design 24x24 vector icons replacing the ~35MB
  * material-icons-extended artifact for fast builds and reliable Google Play publishing.
  */
-object AppIcons {
+object TarfIcons {
   private fun icon(
     name: String,
     pathData: String,

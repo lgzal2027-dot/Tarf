@@ -1,6 +1,6 @@
 package com.example
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -329,7 +329,7 @@ fun TaarufMainScreen(
                   horizontalArrangement = Arrangement.Center,
                 ) {
                   Icon(
-                    imageVector = AppIcons.AdminPanelSettings,
+                    imageVector = TarfIcons.AdminPanelSettings,
                     contentDescription = null,
                     tint = WarmAmber,
                     modifier = Modifier.size(20.dp),
@@ -785,7 +785,7 @@ private fun FeedErrorCard(
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        imageVector = AppIcons.CloudOff,
+        imageVector = TarfIcons.CloudOff,
         contentDescription = null,
         tint = VibrantPink,
         modifier = Modifier.size(26.dp),
@@ -852,7 +852,7 @@ private fun EmptyFeedStateCard(
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        imageVector = AppIcons.PersonAddAlt1,
+        imageVector = TarfIcons.PersonAddAlt1,
         contentDescription = null,
         tint = WarmAmber,
         modifier = Modifier.size(26.dp),
@@ -925,7 +925,7 @@ private fun EmptyFilterStateCard(
       contentAlignment = Alignment.Center,
     ) {
       Icon(
-        imageVector = if (hasSearchQuery) AppIcons.SearchOff else Icons.Filled.FavoriteBorder,
+        imageVector = if (hasSearchQuery) TarfIcons.SearchOff else Icons.Filled.FavoriteBorder,
         contentDescription = null,
         tint = if (hasSearchQuery) CyanFrameStart else VibrantPink,
         modifier = Modifier.size(26.dp),

@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -251,7 +251,7 @@ internal fun SignedOutAuthContent(
               modifier = Modifier.testTag("toggle_login_password_visibility"),
             ) {
               Icon(
-                imageVector = if (showLoginPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
+                imageVector = if (showLoginPassword) TarfIcons.VisibilityOff else TarfIcons.Visibility,
                 contentDescription = if (showLoginPassword) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
                 tint = Color.White.copy(alpha = 0.72f),
               )
@@ -405,7 +405,7 @@ internal fun SignedOutAuthContent(
               modifier = Modifier.testTag("toggle_register_password_visibility"),
             ) {
               Icon(
-                imageVector = if (showRegisterPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
+                imageVector = if (showRegisterPassword) TarfIcons.VisibilityOff else TarfIcons.Visibility,
                 contentDescription = if (showRegisterPassword) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
                 tint = Color.White.copy(alpha = 0.72f),
               )
@@ -532,7 +532,7 @@ internal fun SignedInAccountContent(
         horizontalArrangement = Arrangement.Center,
       ) {
         Icon(
-          imageVector = AppIcons.Tune,
+          imageVector = TarfIcons.Tune,
           contentDescription = null,
           tint = Color.White,
           modifier = Modifier.size(18.dp),
@@ -568,7 +568,7 @@ internal fun SignedInAccountContent(
         )
       } else {
         Icon(
-          imageVector = AppIcons.Logout,
+          imageVector = TarfIcons.Logout,
           contentDescription = null,
           tint = VibrantPink,
           modifier = Modifier.size(18.dp),

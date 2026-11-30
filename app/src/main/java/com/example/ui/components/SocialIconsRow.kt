@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -153,7 +153,7 @@ fun SocialPlatformIconButton(
       SocialPlatform.LINKEDIN -> LinkedInGlyph(Modifier.fillMaxSize(0.58f))
       SocialPlatform.OTHER ->
         Icon(
-          imageVector = AppIcons.Language,
+          imageVector = TarfIcons.Language,
           contentDescription = null,
           tint = Color.White,
           modifier = Modifier.fillMaxSize(0.60f),

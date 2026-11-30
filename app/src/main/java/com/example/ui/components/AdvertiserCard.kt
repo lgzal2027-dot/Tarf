@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -494,7 +494,7 @@ fun AdvertiserCard(
       horizontalArrangement = Arrangement.Center,
     ) {
       Icon(
-        imageVector = if (isOwner) Icons.Filled.Edit else AppIcons.Chat,
+        imageVector = if (isOwner) Icons.Filled.Edit else TarfIcons.Chat,
         contentDescription = null,
         tint = Color.White,
         modifier = Modifier.size(14.dp),

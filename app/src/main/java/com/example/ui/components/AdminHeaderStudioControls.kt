@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -197,7 +197,7 @@ internal fun ImageSimulationTabContent(
       horizontalArrangement = Arrangement.Center,
     ) {
       Icon(
-        imageVector = AppIcons.AddPhotoAlternate,
+        imageVector = TarfIcons.AddPhotoAlternate,
         contentDescription = null,
         tint = Color.White,
         modifier = Modifier.size(20.dp),
@@ -241,7 +241,7 @@ internal fun ImageSimulationTabContent(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Icon(
-              imageVector = AppIcons.DeleteOutline,
+              imageVector = TarfIcons.DeleteOutline,
               contentDescription = "إزالة المرجع",
               tint = VibrantPink,
               modifier = Modifier.size(16.dp),
@@ -1049,19 +1049,19 @@ internal fun AdminTickerControlSection(
                 onClick = { onMoveMessage(item.id, true) },
                 enabled = idx > 0,
               ) {
-                Icon(AppIcons.ArrowUpward, contentDescription = "لأعلى", tint = Color.White.copy(alpha = if (idx > 0) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
+                Icon(TarfIcons.ArrowUpward, contentDescription = "لأعلى", tint = Color.White.copy(alpha = if (idx > 0) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
               }
               IconButton(
                 onClick = { onMoveMessage(item.id, false) },
                 enabled = idx < sortedMessages.lastIndex,
               ) {
-                Icon(AppIcons.ArrowDownward, contentDescription = "لأسفل", tint = Color.White.copy(alpha = if (idx < sortedMessages.lastIndex) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
+                Icon(TarfIcons.ArrowDownward, contentDescription = "لأسفل", tint = Color.White.copy(alpha = if (idx < sortedMessages.lastIndex) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
               }
               IconButton(
                 onClick = { onRemoveMessage(item.id) },
                 enabled = sortedMessages.size > 1,
               ) {
-                Icon(AppIcons.DeleteOutline, contentDescription = "حذف", tint = VibrantPink.copy(alpha = if (sortedMessages.size > 1) 0.9f else 0.3f), modifier = Modifier.size(18.dp))
+                Icon(TarfIcons.DeleteOutline, contentDescription = "حذف", tint = VibrantPink.copy(alpha = if (sortedMessages.size > 1) 0.9f else 0.3f), modifier = Modifier.size(18.dp))
               }
             }
           }
@@ -1190,7 +1190,7 @@ internal fun AdminTickerControlSection(
         if (uiState.isUploadingAsset) {
           CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
         } else {
-          Icon(AppIcons.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+          Icon(TarfIcons.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
           Spacer(modifier = Modifier.width(6.dp))
           Text("رفع صورة خلفية للشريط", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = Color.White)
         }
@@ -1205,7 +1205,7 @@ internal fun AdminTickerControlSection(
             modifier = Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(8.dp)),
           )
           IconButton(onClick = onClearBackgroundImage) {
-            Icon(AppIcons.DeleteOutline, contentDescription = "إزالة الصورة", tint = VibrantPink)
+            Icon(TarfIcons.DeleteOutline, contentDescription = "إزالة الصورة", tint = VibrantPink)
           }
         }
       }
@@ -1442,7 +1442,7 @@ internal fun AdminAdsControlSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Icon(AppIcons.WarningAmber, contentDescription = null, tint = WarmAmber, modifier = Modifier.size(18.dp))
+          Icon(TarfIcons.WarningAmber, contentDescription = null, tint = WarmAmber, modifier = Modifier.size(18.dp))
           Text(
             text = "تنبيه مراجعة الروابط القديمة (${uiState.legacyAuditReports.size} بطاقة)",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
@@ -1674,7 +1674,7 @@ internal fun AdminAdsControlSection(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
         ) {
-          Icon(AppIcons.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+          Icon(TarfIcons.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
           Spacer(modifier = Modifier.width(6.dp))
           Text(
             text = "اعتماد إطار البطاقات والمنصات للجميع",
@@ -1767,13 +1767,13 @@ internal fun AdminAdsControlSection(
                 onClick = { onMoveAdOrder(ad.id, true) },
                 enabled = !uiState.isBusy && idx > 0,
               ) {
-                Icon(AppIcons.ArrowUpward, contentDescription = "تقديم", tint = Color.White.copy(alpha = if (idx > 0) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
+                Icon(TarfIcons.ArrowUpward, contentDescription = "تقديم", tint = Color.White.copy(alpha = if (idx > 0) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
               }
               IconButton(
                 onClick = { onMoveAdOrder(ad.id, false) },
                 enabled = !uiState.isBusy && idx < ordered.lastIndex,
               ) {
-                Icon(AppIcons.ArrowDownward, contentDescription = "تأخير", tint = Color.White.copy(alpha = if (idx < ordered.lastIndex) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
+                Icon(TarfIcons.ArrowDownward, contentDescription = "تأخير", tint = Color.White.copy(alpha = if (idx < ordered.lastIndex) 0.85f else 0.3f), modifier = Modifier.size(18.dp))
               }
             }
 
@@ -1825,7 +1825,7 @@ internal fun AdminAdsControlSection(
                       .testTag("admin_delete_ad_${ad.id}"),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Icon(AppIcons.DeleteOutline, contentDescription = null, tint = VibrantPink, modifier = Modifier.size(15.dp))
+                  Icon(TarfIcons.DeleteOutline, contentDescription = null, tint = VibrantPink, modifier = Modifier.size(15.dp))
                   Spacer(modifier = Modifier.width(4.dp))
                   Text("حذف", style = MaterialTheme.typography.labelSmall, color = VibrantPink)
                 }
@@ -1990,7 +1990,7 @@ private fun AdminAdEditorForm(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.Center,
     ) {
-      Icon(AppIcons.AddPhotoAlternate, contentDescription = null, tint = CyanFrameStart, modifier = Modifier.size(18.dp))
+      Icon(TarfIcons.AddPhotoAlternate, contentDescription = null, tint = CyanFrameStart, modifier = Modifier.size(18.dp))
       Spacer(modifier = Modifier.width(6.dp))
       Text("اختيار صورة الإعلان", style = MaterialTheme.typography.labelLarge, color = CyanFrameStart)
     }
@@ -2250,7 +2250,7 @@ private fun AdminAdEditorForm(
       if (isBusy) {
         CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
       } else {
-        Icon(AppIcons.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Icon(TarfIcons.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text(
           text = if (editingAd == null) "حفظ ونشر الإعلان" else "حفظ تعديلات الإعلان",

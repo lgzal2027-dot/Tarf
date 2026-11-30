@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -163,7 +163,7 @@ fun AdminHeaderStudioModal(
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(
-            imageVector = AppIcons.Tune,
+            imageVector = TarfIcons.Tune,
             contentDescription = null,
             tint = CyanFrameStart,
             modifier = Modifier.size(22.dp),
@@ -379,7 +379,7 @@ fun AdminHeaderStudioModal(
             )
           } else {
             Icon(
-              imageVector = AppIcons.Publish,
+              imageVector = TarfIcons.Publish,
               contentDescription = null,
               tint = Color.White,
               modifier = Modifier.size(18.dp),
@@ -408,7 +408,7 @@ fun AdminHeaderStudioModal(
           horizontalArrangement = Arrangement.Center,
         ) {
           Icon(
-            imageVector = AppIcons.Save,
+            imageVector = TarfIcons.Save,
             contentDescription = null,
             tint = WarmAmber,
             modifier = Modifier.size(17.dp),
@@ -444,7 +444,7 @@ fun AdminHeaderStudioModal(
           horizontalArrangement = Arrangement.Center,
         ) {
           Icon(
-            imageVector = AppIcons.Undo,
+            imageVector = TarfIcons.Undo,
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.85f),
             modifier = Modifier.size(16.dp),
@@ -472,7 +472,7 @@ fun AdminHeaderStudioModal(
           horizontalArrangement = Arrangement.Center,
         ) {
           Icon(
-            imageVector = AppIcons.Restore,
+            imageVector = TarfIcons.Restore,
             contentDescription = null,
             tint = VibrantPink,
             modifier = Modifier.size(16.dp),
@@ -605,7 +605,7 @@ fun AdminControlCenterModal(
       ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(
-            imageVector = AppIcons.AdminPanelSettings,
+            imageVector = TarfIcons.AdminPanelSettings,
             contentDescription = null,
             tint = WarmAmber,
             modifier = Modifier.size(24.dp),
@@ -1101,7 +1101,7 @@ internal fun AdminHeaderControlSection(
             if (uiState.isUploadingAsset) {
               CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
             } else {
-              Icon(AppIcons.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+              Icon(TarfIcons.AddPhotoAlternate, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
               Spacer(modifier = Modifier.width(6.dp))
               Text(
                 text = "رفع صورة خلفية للترويسة",
@@ -1132,7 +1132,7 @@ internal fun AdminHeaderControlSection(
                     .clickable(role = Role.Button, onClick = onClearBackgroundImage)
                     .padding(10.dp),
               ) {
-                Icon(AppIcons.DeleteOutline, contentDescription = "إزالة", tint = VibrantPink, modifier = Modifier.size(18.dp))
+                Icon(TarfIcons.DeleteOutline, contentDescription = "إزالة", tint = VibrantPink, modifier = Modifier.size(18.dp))
               }
             }
             LabeledSlider(
@@ -1295,7 +1295,7 @@ internal fun AdminPublishActionBar(
         if (isBusy) {
           CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
         } else {
-          Icon(AppIcons.Publish, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+          Icon(TarfIcons.Publish, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
           Spacer(modifier = Modifier.width(6.dp))
           Text(
             text = "نشر لجميع المستخدمين",
@@ -1320,7 +1320,7 @@ internal fun AdminPublishActionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
       ) {
-        Icon(AppIcons.Save, contentDescription = null, tint = WarmAmber, modifier = Modifier.size(16.dp))
+        Icon(TarfIcons.Save, contentDescription = null, tint = WarmAmber, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(4.dp))
         Text(
           text = "حفظ",
@@ -1347,7 +1347,7 @@ internal fun AdminPublishActionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
       ) {
-        Icon(AppIcons.Undo, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
+        Icon(TarfIcons.Undo, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
         Spacer(modifier = Modifier.width(4.dp))
         Text("تراجع", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
       }
@@ -1371,7 +1371,7 @@ internal fun AdminPublishActionBar(
         horizontalArrangement = Arrangement.Center,
       ) {
         Icon(
-          AppIcons.History,
+          TarfIcons.History,
           contentDescription = null,
           tint = if (hasPreviousBackup) CyanFrameStart else Color.White.copy(alpha = 0.35f),
           modifier = Modifier.size(15.dp),
@@ -1398,7 +1398,7 @@ internal fun AdminPublishActionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
       ) {
-        Icon(AppIcons.Restore, contentDescription = null, tint = VibrantPink, modifier = Modifier.size(15.dp))
+        Icon(TarfIcons.Restore, contentDescription = null, tint = VibrantPink, modifier = Modifier.size(15.dp))
         Spacer(modifier = Modifier.width(4.dp))
         Text("افتراضي", style = MaterialTheme.typography.labelSmall, color = VibrantPink)
       }
@@ -1504,7 +1504,7 @@ internal fun AdminSmartFrameSection(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
         ) {
-          Icon(AppIcons.UploadFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+          Icon(TarfIcons.UploadFile, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
           Spacer(modifier = Modifier.width(6.dp))
           Text(
             text = "رفع برواز (PNG / WebP)",
@@ -1528,7 +1528,7 @@ internal fun AdminSmartFrameSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
           ) {
-            Icon(AppIcons.DeleteOutline, contentDescription = null, tint = VibrantPink, modifier = Modifier.size(16.dp))
+            Icon(TarfIcons.DeleteOutline, contentDescription = null, tint = VibrantPink, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text("إزالة", style = MaterialTheme.typography.labelMedium, color = VibrantPink)
           }
@@ -1593,7 +1593,7 @@ internal fun AdminSmartFrameSection(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
         ) {
-          Icon(AppIcons.AutoFixHigh, contentDescription = null, tint = CyanFrameStart, modifier = Modifier.size(17.dp))
+          Icon(TarfIcons.AutoFixHigh, contentDescription = null, tint = CyanFrameStart, modifier = Modifier.size(17.dp))
           Spacer(modifier = Modifier.width(6.dp))
           Text(
             text = "إعادة التحليل وإكمال البرواز وفق الوصف",

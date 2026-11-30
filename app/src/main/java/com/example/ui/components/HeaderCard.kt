@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.core.LinearEasing
@@ -402,7 +402,7 @@ fun HeaderCard(
           ) {
             Icon(
               imageVector =
-                if (isSignedIn) AppIcons.VerifiedUser else Icons.Filled.AccountCircle,
+                if (isSignedIn) TarfIcons.VerifiedUser else Icons.Filled.AccountCircle,
               contentDescription = if (isSignedIn) "حسابي المسجل" else "تسجيل الدخول",
               tint = if (isSignedIn) CyanFrameStart else Color.White.copy(alpha = 0.9f),
               modifier = Modifier.size(20.dp),

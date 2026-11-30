@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import com.example.ui.theme.AppIcons
+import com.example.ui.theme.TarfIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -191,7 +191,7 @@ fun ConnectSheet(
           horizontalArrangement = Arrangement.Center,
         ) {
           Icon(
-            imageVector = AppIcons.Chat,
+            imageVector = TarfIcons.Chat,
             contentDescription = null,
             tint = Color.White,
             modifier = Modifier.size(18.dp),
@@ -253,7 +253,7 @@ fun ConnectSheet(
               )
             }
             Icon(
-              imageVector = AppIcons.OpenInNew,
+              imageVector = TarfIcons.OpenInNew,
               contentDescription = "فتح الرابط",
               tint = Color.White.copy(alpha = 0.65f),
               modifier = Modifier.size(18.dp),
@@ -335,7 +335,7 @@ fun ConnectSheet(
               )
             } else {
               Icon(
-                imageVector = AppIcons.DeleteOutline,
+                imageVector = TarfIcons.DeleteOutline,
                 contentDescription = null,
                 tint = VibrantPink,
                 modifier = Modifier.size(18.dp),
