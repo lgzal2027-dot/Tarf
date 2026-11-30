@@ -31,8 +31,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -69,6 +71,7 @@ fun AccountAuthModal(
     )
   val context = LocalContext.current
   val activity = remember(context) { context.findActivity() }
+  var localError by remember { mutableStateOf<String?>(null) }
   val fieldColors =
     OutlinedTextFieldDefaults.colors(
       focusedTextColor = Color.White,
@@ -156,10 +159,11 @@ fun AccountAuthModal(
         )
       }
 
-      if (uiState.errorMessage != null) {
+      val displayedError = uiState.errorMessage ?: localError
+      if (displayedError != null) {
         Spacer(modifier = Modifier.height(10.dp))
         StatusBanner(
-          text = uiState.errorMessage,
+          text = displayedError,
           isError = true,
           testTag = "auth_error_banner",
         )
@@ -174,13 +178,28 @@ fun AccountAuthModal(
           fieldColors = fieldColors,
           onGoogleClick = {
             if (activity != null) {
+              localError = null
               onSignInWithGoogle(activity)
+            } else {
+              localError = "تعذر فتح نافذة تسجيل الدخول بحساب Google من هذه الشاشة. أعد المحاولة."
             }
           },
-          onSignInWithEmail = onSignInWithEmail,
-          onRegisterWithEmail = onRegisterWithEmail,
-          onSendPasswordReset = onSendPasswordReset,
-          onClearMessages = onClearMessages,
+          onSignInWithEmail = { email, password ->
+            localError = null
+            onSignInWithEmail(email, password)
+          },
+          onRegisterWithEmail = { name, email, password ->
+            localError = null
+            onRegisterWithEmail(name, email, password)
+          },
+          onSendPasswordReset = { email ->
+            localError = null
+            onSendPasswordReset(email)
+          },
+          onClearMessages = {
+            localError = null
+            onClearMessages()
+          },
         )
       } else {
         SignedInAccountContent(

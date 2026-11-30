@@ -1,18 +1,25 @@
 package com.example.auth
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.Credential
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
@@ -173,7 +180,17 @@ class FirebaseAuthService : AuthService {
         authResult.user
           ?: return Result.failure(IllegalStateException("تعذر قراءة بيانات الحساب بعد المصادقة."))
       runCatching { user.reload().await() }
-      val session = resolveSessionWithClaims(auth.currentUser ?: user, forceRefresh = true)
+      val freshUser = auth.currentUser ?: user
+      val fallbackName = googleIdTokenCredential.displayName?.trim()?.takeIf { it.isNotEmpty() }
+      val resolvedSession = resolveSessionWithClaims(freshUser, forceRefresh = true)
+      val session =
+        if (freshUser.displayName.isNullOrBlank() && fallbackName != null) {
+          resolvedSession.copy(
+            displayName = fallbackName.take(FirestoreUserDataService.MAX_DISPLAY_NAME_LENGTH),
+          )
+        } else {
+          resolvedSession
+        }
       Result.success(session)
     } catch (e: CancellationException) {
       throw e
@@ -300,49 +317,147 @@ class FirebaseAuthService : AuthService {
     }
   }
 
-  @SuppressLint("DiscouragedApi")
   private suspend fun fetchInteractiveGoogleCredential(
     activity: Activity,
   ): Result<GoogleIdTokenCredential> {
     val clientId =
-      runCatching {
-        val resId =
-          activity.resources.getIdentifier("default_web_client_id", "string", activity.packageName)
-        if (resId != 0) activity.getString(resId) else null
-      }.getOrNull()
+      runCatching { activity.getString(R.string.default_web_client_id).trim() }.getOrNull()
     if (clientId.isNullOrBlank()) {
       return Result.failure(
         IllegalStateException("إعدادات تسجيل الدخول عبر Google غير مكتملة (default_web_client_id)."),
       )
     }
 
+    val credentialManager = CredentialManager.create(activity)
     return try {
-      val credentialManager = CredentialManager.create(activity)
       val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-      val request = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
-      val credential = credentialManager.getCredential(activity, request).credential
-      if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-        Result.success(GoogleIdTokenCredential.createFrom(credential.data))
-      } else {
-        Result.failure(IllegalStateException("نوع بيانات الاعتماد غير مدعوم."))
-      }
-    } catch (e: GetCredentialCancellationException) {
-      Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-      Result.failure(AuthCancelledException("تم إلغاء عملية تسجيل الدخول."))
-    } catch (e: NoCredentialException) {
-      Log.w(TAG, "No Google credentials available on device: ${e.message}", e)
-      Result.failure(
-        IllegalStateException(
-          "لا يوجد حساب Google متاح على هذا الجهاز. أضف حساب Google من الإعدادات أو سجّل الدخول بالبريد الإلكتروني.",
-          e,
-        ),
-      )
+      val signInRequest = GetCredentialRequest.Builder().addCredentialOption(signInOption).build()
+      val response = credentialManager.getCredential(activity, signInRequest)
+      parseGoogleIdTokenCredential(response.credential)
+    } catch (primaryError: NoCredentialException) {
+      Log.w(TAG, "GetSignInWithGoogleOption returned NoCredentialException; trying GetGoogleIdOption", primaryError)
+      fetchFallbackGoogleIdCredential(activity, credentialManager, clientId, primaryError)
+    } catch (primaryError: GetCredentialUnsupportedException) {
+      Log.w(TAG, "GetSignInWithGoogleOption unsupported; trying GetGoogleIdOption", primaryError)
+      fetchFallbackGoogleIdCredential(activity, credentialManager, clientId, primaryError)
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.e(TAG, "Credential Manager Google flow failed", e)
-      Result.failure(IllegalStateException(mapAuthErrorToArabic(e), e))
+      mapCredentialManagerFailure(e)
     }
+  }
+
+  private suspend fun fetchFallbackGoogleIdCredential(
+    activity: Activity,
+    credentialManager: CredentialManager,
+    clientId: String,
+    primaryError: Exception,
+  ): Result<GoogleIdTokenCredential> {
+    return try {
+      val fallbackOption =
+        GetGoogleIdOption.Builder()
+          .setFilterByAuthorizedAccounts(false)
+          .setServerClientId(clientId)
+          .build()
+      val fallbackRequest =
+        GetCredentialRequest.Builder().addCredentialOption(fallbackOption).build()
+      val response = credentialManager.getCredential(activity, fallbackRequest)
+      parseGoogleIdTokenCredential(response.credential)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "Fallback GetGoogleIdOption failed after ${primaryError.javaClass.simpleName}", e)
+      mapCredentialManagerFailure(e)
+    }
+  }
+
+  private fun parseGoogleIdTokenCredential(credential: Credential): Result<GoogleIdTokenCredential> {
+    if (credential !is CustomCredential || credential.type != TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+      return Result.failure(IllegalStateException("نوع بيانات اعتماد Google غير مدعوم."))
+    }
+    return try {
+      Result.success(GoogleIdTokenCredential.createFrom(credential.data))
+    } catch (e: GoogleIdTokenParsingException) {
+      Log.e(TAG, "Failed to parse Google ID token credential", e)
+      Result.failure(IllegalStateException("تعذر قراءة رمز مصادقة Google، يرجى المحاولة مرة أخرى.", e))
+    }
+  }
+
+  private fun mapCredentialManagerFailure(error: Exception): Result<GoogleIdTokenCredential> {
+    return when (error) {
+      is GetCredentialCancellationException -> {
+        Log.w(TAG, "Google Sign-In cancelled or rejected: ${error.message}", error)
+        val raw = error.message?.lowercase().orEmpty()
+        when {
+          raw.contains("temporarily blocked") || raw.contains("cooldown") ->
+            Result.failure(
+              IllegalStateException(
+                "تم إيقاف نافذة Google مؤقتاً بسبب تكرار الإلغاء. انتظر قليلاً ثم حاول مجدداً أو سجّل بالبريد الإلكتروني.",
+                error,
+              ),
+            )
+          isGoogleConfigFailureMessage(raw) ->
+            Result.failure(
+              IllegalStateException(
+                "تعذر التحقق من إعدادات تسجيل الدخول بحساب Google. تأكد من إضافة بصمة SHA-1 لتوقيع Google Play في Firebase Console وتفعيل مزود Google.",
+                error,
+              ),
+            )
+          else -> Result.failure(AuthCancelledException("تم إلغاء عملية تسجيل الدخول."))
+        }
+      }
+      is NoCredentialException -> {
+        Log.w(TAG, "No Google credentials available: ${error.message}", error)
+        Result.failure(
+          IllegalStateException(
+            "تعذر العثور على حساب Google جاهز للتسجيل على هذا الجهاز. تأكد من وجود حساب Google مضاف وتحديث خدمات Google Play، أو سجّل الدخول بالبريد الإلكتروني.",
+            error,
+          ),
+        )
+      }
+      is GetCredentialProviderConfigurationException,
+      is GetCredentialUnsupportedException -> {
+        Log.e(TAG, "Credential Manager provider unavailable: ${error.message}", error)
+        Result.failure(
+          IllegalStateException(
+            "خدمة تسجيل الدخول بحساب Google غير مهيأة على هذا الجهاز. يرجى تحديث خدمات Google Play أو استخدام البريد الإلكتروني.",
+            error,
+          ),
+        )
+      }
+      is GetCredentialInterruptedException -> {
+        Log.w(TAG, "Credential Manager interrupted: ${error.message}", error)
+        Result.failure(
+          IllegalStateException("انقطعت عملية تسجيل الدخول بحساب Google، يرجى المحاولة مرة أخرى.", error),
+        )
+      }
+      is GetCredentialException -> {
+        Log.e(TAG, "Credential Manager Google flow failed: ${error.type} - ${error.message}", error)
+        val detail = error.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+        val message =
+          if (detail != null && isGoogleConfigFailureMessage(detail.lowercase())) {
+            "تعذر التحقق من إعدادات Google Sign-In (تحقق من بصمة SHA-1 في Firebase Console)."
+          } else {
+            "تعذر تسجيل الدخول بحساب Google حالياً. تأكد من الاتصال بالإنترنت وحاول مرة أخرى أو استخدم البريد الإلكتروني."
+          }
+        Result.failure(IllegalStateException(message, error))
+      }
+      else -> {
+        Log.e(TAG, "Unexpected Google Sign-In error", error)
+        Result.failure(IllegalStateException(mapAuthErrorToArabic(error), error))
+      }
+    }
+  }
+
+  private fun isGoogleConfigFailureMessage(normalizedMessage: String): Boolean {
+    return normalizedMessage.contains("[16]") ||
+      normalizedMessage.contains("reauth failed") ||
+      normalizedMessage.contains("developer") ||
+      normalizedMessage.contains("configuration") ||
+      normalizedMessage.contains("cannot find a matching credential") ||
+      normalizedMessage.contains("sha") ||
+      normalizedMessage.contains("client_id") ||
+      normalizedMessage.contains("10:")
   }
 
   private fun FirebaseUser.toSession(isAdmin: Boolean = false): AuthUserSession {
@@ -395,7 +510,7 @@ class FirebaseAuthService : AuthService {
       "ERROR_TOO_MANY_REQUESTS" ->
         "تم إجراء محاولات كثيرة، يرجى الانتظار قليلاً ثم المحاولة."
       "ERROR_OPERATION_NOT_ALLOWED" ->
-        "تسجيل الدخول بالبريد وكلمة المرور غير مفعّل بعد في Firebase Console لمشروعك."
+        "طريقة تسجيل الدخول هذه غير مفعّلة حالياً في Firebase Console (Authentication → Sign-in method)."
       else -> error.localizedMessage ?: "حدث خطأ أثناء المصادقة، يرجى المحاولة مرة أخرى."
     }
   }
