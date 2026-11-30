@@ -94,11 +94,6 @@ fun AccountAuthModal(
     contentColor = Color.White,
     shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
   ) {
-    AuthTopNotificationPopup(
-      banner = uiState.topBanner,
-      onDismiss = onDismissTopBanner,
-    )
-
     Column(
       modifier =
         Modifier

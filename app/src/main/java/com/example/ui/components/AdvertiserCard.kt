@@ -60,7 +60,6 @@ import coil.compose.AsyncImage
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
-import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
 import com.example.ui.theme.CyanFrameEnd
 import com.example.ui.theme.CyanFrameMid
@@ -250,7 +249,6 @@ fun AdvertiserCard(
   onSocialClick: (SocialLink) -> Unit,
   onOpenChat: (AdvertiserAd) -> Unit,
   modifier: Modifier = Modifier,
-  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
 ) {
   val favScale by
     animateFloatAsState(
@@ -451,7 +449,6 @@ fun AdvertiserCard(
         adId = ad.id,
         socialLinks = ad.socialLinks,
         onLinkClick = onSocialClick,
-        extraAllowedPlatforms = extraAllowedPlatforms,
         modifier =
           Modifier
             .align(Alignment.BottomCenter)

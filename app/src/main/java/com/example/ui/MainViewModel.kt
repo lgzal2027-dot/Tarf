@@ -3,16 +3,15 @@ package com.example.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.admin.CardPolicyConfig
 import com.example.data.AdsCloudRepository
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
-import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
-import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.model.buildWhatsAppLink
+import com.example.model.detectSocialPlatform
+import com.example.model.normalizeExternalUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -100,18 +99,10 @@ class MainViewModel(
 
   private var approvedDefaultGlowTheme: CardGlowTheme = CardGlowTheme.PURPLE
   private var approvedDefaultFrameStyle: CardFrameStyle = CardFrameStyle.GLOW
-  private var extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList()
   private var isCurrentUserAdmin: Boolean = false
 
   init {
     loadAds(isPullRefresh = false)
-  }
-
-  fun updateCardPolicy(policy: CardPolicyConfig) {
-    val clean = policy.sanitized()
-    approvedDefaultGlowTheme = clean.defaultGlowTheme
-    approvedDefaultFrameStyle = clean.defaultFrameStyle
-    extraAllowedPlatforms = clean.extraPlatforms
   }
 
   fun onUserSessionChanged(uid: String?, isAdmin: Boolean = false) {
@@ -568,23 +559,28 @@ class MainViewModel(
       return
     }
 
-    // Strict two-stage social link validation (whitelist + real URI + duplicate platform/account blocking)
-    val linkBatch =
-      SocialLinkValidator.validateSocialLinksList(
-        rawLinks = additionalLinks,
-        extraPlatforms = extraAllowedPlatforms,
-      )
-    if (linkBatch.hasErrors) {
-      _uiState.update {
-        it.copy(registerSubmitError = linkBatch.firstErrorMessage ?: SocialLinkValidator.REJECTED_MESSAGE)
+    val parsedExtraLinks = mutableListOf<SocialLink>()
+    val seenUrls = mutableSetOf<String>()
+    for (raw in additionalLinks) {
+      val trimmed = raw.trim()
+      if (trimmed.isEmpty()) continue
+      val normalized = normalizeExternalUrl(trimmed)
+      if (normalized == null) {
+        _uiState.update {
+          it.copy(registerSubmitError = "يرجى إدخال روابط حسابات تواصل صحيحة قبل النشر.")
+        }
+        return
       }
-      return
+      val platform = detectSocialPlatform(normalized) ?: SocialPlatform.OTHER
+      if (seenUrls.add(normalized.lowercase(Locale.US))) {
+        parsedExtraLinks.add(SocialLink(platform = platform, url = normalized))
+      }
     }
 
     val links =
       buildList {
         buildWhatsAppLink(whatsappNumberInput, countryDialCode)?.let { add(it) }
-        linkBatch.validLinks.forEach { add(it.toSocialLink()) }
+        addAll(parsedExtraLinks)
       }
 
     if (links.isEmpty()) {

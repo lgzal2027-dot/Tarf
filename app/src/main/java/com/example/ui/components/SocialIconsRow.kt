@@ -33,10 +33,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
-import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
+import com.example.model.normalizeExternalUrl
 import com.example.ui.theme.FacebookBlue
 import com.example.ui.theme.InstagramOrange
 import com.example.ui.theme.InstagramPink
@@ -63,10 +62,8 @@ fun SocialIconsRow(
   modifier: Modifier = Modifier,
   iconSize: Dp = 28.dp,
   spacing: Dp = 5.dp,
-  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
 ) {
-  val visibleLinks =
-    SocialLinkValidator.filterSafeClickableLinks(socialLinks, extraAllowedPlatforms)
+  val visibleLinks = socialLinks.filter { normalizeExternalUrl(it.url) != null }
   if (visibleLinks.isEmpty()) return
   val effectiveIconSize = if (visibleLinks.size > 5) 24.dp else iconSize
   val effectiveSpacing = if (visibleLinks.size > 5) 4.dp else spacing

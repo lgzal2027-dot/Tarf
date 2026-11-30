@@ -250,14 +250,6 @@ class MainViewModelTest {
     vm.openRegisterModal()
     assertTrue(vm.uiState.value.isRegisterModalOpen)
 
-    // Configure admin-approved default card policy (regular users receive it automatically)
-    vm.updateCardPolicy(
-      com.example.admin.CardPolicyConfig(
-        defaultGlowTheme = CardGlowTheme.EMERALD,
-        defaultFrameStyle = CardFrameStyle.DOUBLE,
-      ),
-    )
-
     var callbackAd: AdvertiserAd? = null
     vm.addOrUpdateAdvertiser(
       editingAdId = null,
@@ -289,8 +281,8 @@ class MainViewModelTest {
     assertTrue(added.isOwnedBy("uid_rayan"))
     assertFalse(added.isOwnedBy("uid_other"))
     assertFalse(added.isVerified)
-    assertEquals(CardGlowTheme.EMERALD, added.glowTheme)
-    assertEquals(CardFrameStyle.DOUBLE, added.frameStyle)
+    assertEquals(CardGlowTheme.PURPLE, added.glowTheme)
+    assertEquals(CardFrameStyle.GLOW, added.frameStyle)
     assertNotNull(added.photoPath)
     assertTrue(added.customPhotoUri!!.startsWith("https://"))
     assertEquals(6, added.socialLinks.size)
@@ -298,8 +290,8 @@ class MainViewModelTest {
     assertEquals("https://instagram.com/rayan_sa", added.socialLinks.first { it.platform == SocialPlatform.INSTAGRAM }.url)
     assertEquals("https://t.me/rayan_tg", added.socialLinks.first { it.platform == SocialPlatform.TELEGRAM }.url)
     assertEquals("https://x.com/rayan_x", added.socialLinks.first { it.platform == SocialPlatform.X }.url)
-    assertEquals("https://www.youtube.com/@rayan_yt", added.socialLinks.first { it.platform == SocialPlatform.YOUTUBE }.url)
-    assertEquals("https://www.linkedin.com/in/rayan-sa", added.socialLinks.first { it.platform == SocialPlatform.LINKEDIN }.url)
+    assertEquals("https://youtube.com/@rayan_yt", added.socialLinks.first { it.platform == SocialPlatform.YOUTUBE }.url)
+    assertEquals("https://linkedin.com/in/rayan-sa", added.socialLinks.first { it.platform == SocialPlatform.LINKEDIN }.url)
 
     // Non-owner cannot edit or delete someone else's card
     vm.openEditModal(sampleRemoteAds.first())
@@ -324,8 +316,8 @@ class MainViewModelTest {
 
     val updated = vm.uiState.value.ads.first { it.id == added.id }
     assertEquals("ريان المحدث", updated.name)
-    assertEquals(CardGlowTheme.EMERALD, updated.glowTheme)
-    assertEquals(CardFrameStyle.DOUBLE, updated.frameStyle)
+    assertEquals(CardGlowTheme.PURPLE, updated.glowTheme)
+    assertEquals(CardFrameStyle.GLOW, updated.frameStyle)
     val secondPhotoPath = updated.photoPath!!
 
     vm.deleteAdvertiser(updated.id)

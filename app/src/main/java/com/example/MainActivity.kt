@@ -83,19 +83,12 @@ import com.example.model.SocialLink
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import com.example.admin.AdminControlUiState
-import com.example.admin.AdminControlViewModel
-import com.example.admin.AdminSection
-import com.example.admin.HeaderDesignConfig
 import com.example.ui.components.AccountAuthModal
-import com.example.ui.components.AdminControlCenterModal
 import com.example.ui.components.AdminHeaderStudioModal
 import com.example.ui.components.AdvertiserCard
 import com.example.ui.components.AppPromoBanner
-import com.example.ui.components.AuthTopNotificationBanner
 import com.example.ui.components.ConnectSheet
 import com.example.ui.components.DirectChatModal
 import com.example.ui.components.FilterChipsRow
@@ -132,18 +125,10 @@ class MainActivity : ComponentActivity() {
           val authViewModel: AuthViewModel = viewModel(factory = AuthViewModel.factory(appContext))
           val headerSettingsViewModel: HeaderSettingsViewModel =
             viewModel(factory = HeaderSettingsViewModel.factory(appContext))
-          val adminControlViewModel: AdminControlViewModel =
-            viewModel(factory = AdminControlViewModel.factory(appContext, supabaseRepository))
-          LaunchedEffect(supabaseRepository, adminControlViewModel) {
-            supabaseRepository.extraAllowedPlatformsProvider = {
-              adminControlViewModel.uiState.value.publishedCardPolicy.extraPlatforms
-            }
-          }
           TaarufMainScreen(
             viewModel = mainViewModel,
             authViewModel = authViewModel,
             headerSettingsViewModel = headerSettingsViewModel,
-            adminControlViewModel = adminControlViewModel,
           )
         }
       }
@@ -157,15 +142,12 @@ fun TaarufMainScreen(
   viewModel: MainViewModel,
   authViewModel: AuthViewModel? = null,
   headerSettingsViewModel: HeaderSettingsViewModel? = null,
-  adminControlViewModel: AdminControlViewModel? = null,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val authUiState =
     authViewModel?.uiState?.collectAsStateWithLifecycle()?.value ?: AuthUiState()
   val headerUiState =
     headerSettingsViewModel?.uiState?.collectAsStateWithLifecycle()?.value ?: HeaderSettingsUiState()
-  val adminUiState =
-    adminControlViewModel?.uiState?.collectAsStateWithLifecycle()?.value ?: AdminControlUiState()
   val context = LocalContext.current
   val uriHandler = LocalUriHandler.current
   val snackbarHostState = remember { SnackbarHostState() }
@@ -185,16 +167,8 @@ fun TaarufMainScreen(
     }
   }
 
-  LaunchedEffect(adminUiState.publishedCardPolicy) {
-    viewModel.updateCardPolicy(adminUiState.publishedCardPolicy)
-  }
-
   LaunchedEffect(headerSettingsViewModel, authUiState.currentUser) {
     headerSettingsViewModel?.onSessionChanged(authUiState.currentUser)
-  }
-
-  LaunchedEffect(adminControlViewModel, authUiState.currentUser) {
-    adminControlViewModel?.onSessionChanged(authUiState.currentUser)
   }
 
   LaunchedEffect(uiState.authPromptMessage) {
@@ -211,7 +185,6 @@ fun TaarufMainScreen(
   }
 
   val triggerRefresh: () -> Unit = {
-    adminControlViewModel?.loadPublishedDesign()
     viewModel.refreshFeed {
       scope.launch {
         snackbarHostState.showSnackbar("تم تحديث القائمة بنجاح")
@@ -219,26 +192,11 @@ fun TaarufMainScreen(
     }
   }
 
-  val extraAllowedPlatforms = adminUiState.publishedCardPolicy.extraPlatforms
   val openSocialLink: (SocialLink) -> Unit = { link ->
-    val safeUrl =
-      if (link.platform == com.example.model.SocialPlatform.WHATSAPP) {
-        com.example.model.normalizeExternalUrl(link.url)
-      } else {
-        when (
-          val check =
-            com.example.model.SocialLinkValidator.validateSingleSocialUrl(
-              rawInput = link.url,
-              extraPlatforms = extraAllowedPlatforms,
-            )
-        ) {
-          is com.example.model.SocialLinkFieldState.Valid -> check.validated.normalizedUrl
-          else -> null
-        }
-      }
+    val safeUrl = com.example.model.normalizeExternalUrl(link.url)
     if (safeUrl == null) {
       scope.launch {
-        snackbarHostState.showSnackbar("هذا الرابط غير معتمد ولا يمكن فتحه.")
+        snackbarHostState.showSnackbar("هذا الرابط غير صالح ولا يمكن فتحه.")
       }
     } else {
       runCatching {
@@ -310,7 +268,7 @@ fun TaarufMainScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            if (authUiState.currentUser?.isAdmin == true && adminControlViewModel != null) {
+            if (authUiState.currentUser?.isAdmin == true && headerSettingsViewModel != null) {
               item(span = { GridItemSpan(maxLineSpan) }, key = "admin_control_top_bar") {
                 Row(
                   modifier =
@@ -325,7 +283,7 @@ fun TaarufMainScreen(
                       )
                       .border(1.2.dp, WarmAmber.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                       .clickable(role = Role.Button) {
-                        adminControlViewModel.openControlCenter(AdminSection.HEADER)
+                        headerSettingsViewModel.openAdminStudio()
                       }
                       .padding(horizontal = 14.dp, vertical = 10.dp)
                       .testTag("admin_control_center_button"),
@@ -349,25 +307,12 @@ fun TaarufMainScreen(
             }
 
             item(span = { GridItemSpan(maxLineSpan) }, key = "header_card") {
-              val effectiveHeaderDesign =
-                if (adminControlViewModel != null &&
-                  adminUiState.publishedHeader.visualSignature() != HeaderDesignConfig.Default.visualSignature()
-                ) {
-                  adminUiState.publishedHeader
-                } else if (adminControlViewModel != null &&
-                  headerUiState.publishedHeader.visualSignature() == com.example.header.HeaderConfig.Default.visualSignature()
-                ) {
-                  adminUiState.publishedHeader
-                } else {
-                  HeaderDesignConfig(base = headerUiState.publishedHeader)
-                }
               HeaderCard(
                 onRefreshClick = triggerRefresh,
                 isRefreshing = uiState.isRefreshing,
                 isSignedIn = authUiState.currentUser != null,
                 onAccountClick = { authViewModel?.openAccountModal() },
-                headerConfig = effectiveHeaderDesign.base,
-                designConfig = effectiveHeaderDesign,
+                headerConfig = headerUiState.publishedHeader,
               )
             }
 
@@ -378,12 +323,8 @@ fun TaarufMainScreen(
               )
             }
 
-            if (adminControlViewModel == null || adminUiState.publishedTicker.enabled) {
-              item(span = { GridItemSpan(maxLineSpan) }, key = "ticker_bar") {
-                TickerBar(
-                  config = if (adminControlViewModel != null) adminUiState.publishedTicker else null,
-                )
-              }
+            item(span = { GridItemSpan(maxLineSpan) }, key = "ticker_bar") {
+              TickerBar()
             }
 
             val featuredAds =
@@ -416,7 +357,6 @@ fun TaarufMainScreen(
                           ad = ad,
                           isFavorite = ad.id in uiState.favoriteAdIds,
                           isOwner = ad.isOwnedBy(currentUserUid),
-                          extraAllowedPlatforms = extraAllowedPlatforms,
                           onToggleFavorite = { viewModel.toggleFavorite(ad.id) },
                           onCardClick = { viewModel.openConnectSheet(ad) },
                           onSocialClick = openSocialLink,
@@ -486,7 +426,6 @@ fun TaarufMainScreen(
                     ad = ad,
                     isFavorite = ad.id in uiState.favoriteAdIds,
                     isOwner = ad.isOwnedBy(currentUserUid),
-                    extraAllowedPlatforms = extraAllowedPlatforms,
                     onToggleFavorite = { viewModel.toggleFavorite(ad.id) },
                     onCardClick = { viewModel.openConnectSheet(ad) },
                     onSocialClick = openSocialLink,
@@ -506,14 +445,6 @@ fun TaarufMainScreen(
           }
         }
       }
-
-      if (!authUiState.isAccountModalOpen && authViewModel != null) {
-        AuthTopNotificationBanner(
-          banner = authUiState.topBanner,
-          onDismiss = authViewModel::dismissTopBanner,
-          modifier = Modifier.align(Alignment.TopCenter),
-        )
-      }
     }
   }
 
@@ -524,9 +455,6 @@ fun TaarufMainScreen(
       submitError = uiState.registerSubmitError,
       onClearSubmitError = viewModel::clearRegisterSubmitError,
       onDismiss = viewModel::closeRegisterModal,
-      approvedDefaultGlowTheme = adminUiState.publishedCardPolicy.defaultGlowTheme,
-      approvedDefaultFrameStyle = adminUiState.publishedCardPolicy.defaultFrameStyle,
-      extraAllowedPlatforms = extraAllowedPlatforms,
       onSubmit = { editingId, name, country, flag, dialCode, glowTheme, frameStyle, pickedPhotoUri, waNumber, additionalLinks ->
         viewModel.addOrUpdateAdvertiser(
           editingAdId = editingId,
@@ -567,7 +495,6 @@ fun TaarufMainScreen(
       ad = selectedAd,
       isOwner = selectedAd.isOwnedBy(currentUserUid),
       isDeleting = uiState.isDeletingAd,
-      extraAllowedPlatforms = extraAllowedPlatforms,
       onDismiss = viewModel::closeConnectSheet,
       onSocialClick = openSocialLink,
       onOpenChat = viewModel::openChatModal,
@@ -614,11 +541,7 @@ fun TaarufMainScreen(
         onOpenAdminHeaderSettings = {
           activeAuthPrompt = null
           authViewModel.closeAccountModal()
-          if (adminControlViewModel != null) {
-            adminControlViewModel.openControlCenter(AdminSection.HEADER)
-          } else {
-            headerSettingsViewModel?.openAdminStudio()
-          }
+          headerSettingsViewModel?.openAdminStudio()
         },
         onClearMessages = authViewModel::clearMessages,
         onDismissTopBanner = authViewModel::dismissTopBanner,
@@ -642,92 +565,6 @@ fun TaarufMainScreen(
       onPublish = headerSettingsViewModel::publishDraft,
       onResetToDefault = headerSettingsViewModel::resetDraftToDefault,
       onRevertUnpublished = headerSettingsViewModel::revertUnpublishedChanges,
-    )
-  }
-
-  if (adminUiState.isControlCenterOpen &&
-    authUiState.currentUser?.isAdmin == true &&
-    adminControlViewModel != null
-  ) {
-    AdminControlCenterModal(
-      uiState = adminUiState,
-      onDismiss = adminControlViewModel::closeControlCenter,
-      onSelectSection = adminControlViewModel::selectSection,
-      onSelectHeaderPreset = adminControlViewModel::applyHeaderPreset,
-      onUpdateHeaderDesign = adminControlViewModel::updateDraftHeader,
-      onUpdateHeaderBase = adminControlViewModel::updateDraftHeaderBase,
-      onAnalyzeHeaderRefImage = { uri -> adminControlViewModel.analyzeHeaderReferenceImage(context, uri) },
-      onUploadHeaderBgImage = { uri -> adminControlViewModel.uploadHeaderBackgroundImage(context, uri) },
-      onClearHeaderBgImage = adminControlViewModel::clearHeaderBackgroundImage,
-      onSaveHeaderDraft = adminControlViewModel::saveHeaderDraft,
-      onPublishHeader = adminControlViewModel::publishHeader,
-      onRevertHeader = adminControlViewModel::revertHeaderToPublished,
-      onRestorePreviousHeader = adminControlViewModel::restorePreviousHeader,
-      onResetHeaderDefault = adminControlViewModel::resetHeaderToDefault,
-      onPickSmartFrame = { uri -> adminControlViewModel.analyzeSmartFrameFromUri(context, uri) },
-      onUpdateSmartFrameDescription = adminControlViewModel::updateSmartFrameDescription,
-      onReanalyzeSmartFrame = { adminControlViewModel.reanalyzeSmartFrame(context) },
-      onUpdateSmartFrame = adminControlViewModel::updateSmartFrameDraft,
-      onApproveSmartFrame = adminControlViewModel::approveAndSaveSmartFrame,
-      onRemoveSmartFrame = adminControlViewModel::removeSmartFrame,
-      onUpdateTicker = adminControlViewModel::updateDraftTicker,
-      onAddTickerMessage = adminControlViewModel::addTickerMessage,
-      onUpdateTickerMessage = adminControlViewModel::updateTickerMessage,
-      onRemoveTickerMessage = adminControlViewModel::removeTickerMessage,
-      onMoveTickerMessage = adminControlViewModel::moveTickerMessage,
-      onUploadTickerBgImage = { uri -> adminControlViewModel.uploadTickerBackgroundImage(context, uri) },
-      onClearTickerBgImage = adminControlViewModel::clearTickerBackgroundImage,
-      onSaveTickerDraft = adminControlViewModel::saveTickerDraft,
-      onPublishTicker = adminControlViewModel::publishTicker,
-      onRevertTicker = adminControlViewModel::revertTickerToPublished,
-      onRestorePreviousTicker = adminControlViewModel::restorePreviousTicker,
-      onResetTickerDefault = adminControlViewModel::resetTickerToDefault,
-      onRefreshAdminAds = adminControlViewModel::loadAdminAds,
-      onSaveAdminAd = { id, name, country, flag, dial, desc, placement, active, verified, order, starts, ends, glow, frame, existingPath, newUri, wa, links, onDone ->
-        adminControlViewModel.adminSaveAd(
-          editingAdId = id,
-          name = name,
-          country = country,
-          countryFlag = flag,
-          countryDialCode = dial,
-          description = desc,
-          placement = placement,
-          isActive = active,
-          isVerified = verified,
-          displayOrder = order,
-          startsAtIso = starts,
-          endsAtIso = ends,
-          glowTheme = glow,
-          frameStyle = frame,
-          existingPhotoPath = existingPath,
-          newLocalPhotoUri = newUri,
-          whatsappNumberInput = wa,
-          additionalLinks = links,
-          onSuccess = {
-            onDone()
-            viewModel.loadAds(isPullRefresh = false)
-          },
-        )
-      },
-      onToggleAdActive = { adId, active ->
-        adminControlViewModel.adminToggleAdActive(adId, active) {
-          viewModel.loadAds(isPullRefresh = false)
-        }
-      },
-      onMoveAdOrder = { adId, moveUp ->
-        adminControlViewModel.adminMoveAdOrder(adId, moveUp) {
-          viewModel.loadAds(isPullRefresh = false)
-        }
-      },
-      onDeleteAd = { ad ->
-        adminControlViewModel.adminDeleteAd(ad) {
-          viewModel.loadAds(isPullRefresh = false)
-        }
-      },
-      onUpdateCardPolicy = adminControlViewModel::updateDraftCardPolicy,
-      onAddExtraSocialPlatform = adminControlViewModel::addExtraSocialPlatform,
-      onRemoveExtraSocialPlatform = adminControlViewModel::removeExtraSocialPlatform,
-      onPublishCardPolicy = adminControlViewModel::publishCardPolicy,
     )
   }
 }

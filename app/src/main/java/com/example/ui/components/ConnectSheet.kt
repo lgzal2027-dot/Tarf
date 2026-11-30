@@ -54,9 +54,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.AdvertiserAd
-import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
-import com.example.model.SocialLinkValidator
+import com.example.model.normalizeExternalUrl
 import com.example.ui.theme.CyanFrameStart
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
@@ -71,7 +70,6 @@ fun ConnectSheet(
   ad: AdvertiserAd,
   isOwner: Boolean = false,
   isDeleting: Boolean = false,
-  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
   onDismiss: () -> Unit,
   onSocialClick: (SocialLink) -> Unit,
   onOpenChat: (AdvertiserAd) -> Unit,
@@ -210,11 +208,8 @@ fun ConnectSheet(
       Spacer(modifier = Modifier.height(16.dp))
 
       val safeClickableLinks =
-        remember(ad.socialLinks, extraAllowedPlatforms) {
-          SocialLinkValidator.filterSafeClickableLinks(
-            links = ad.socialLinks,
-            extraPlatforms = extraAllowedPlatforms,
-          )
+        remember(ad.socialLinks) {
+          ad.socialLinks.filter { normalizeExternalUrl(it.url) != null }
         }
       val hiddenLegacyCount = (ad.socialLinks.size - safeClickableLinks.size).coerceAtLeast(0)
 
