@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -33,9 +33,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
-import com.example.model.normalizeExternalUrl
 import com.example.ui.theme.FacebookBlue
 import com.example.ui.theme.InstagramOrange
 import com.example.ui.theme.InstagramPink
@@ -62,8 +63,10 @@ fun SocialIconsRow(
   modifier: Modifier = Modifier,
   iconSize: Dp = 28.dp,
   spacing: Dp = 5.dp,
+  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
 ) {
-  val visibleLinks = socialLinks.filter { normalizeExternalUrl(it.url) != null }
+  val visibleLinks =
+    SocialLinkValidator.filterSafeClickableLinks(socialLinks, extraAllowedPlatforms)
   if (visibleLinks.isEmpty()) return
   val effectiveIconSize = if (visibleLinks.size > 5) 24.dp else iconSize
   val effectiveSpacing = if (visibleLinks.size > 5) 4.dp else spacing
@@ -150,7 +153,7 @@ fun SocialPlatformIconButton(
       SocialPlatform.LINKEDIN -> LinkedInGlyph(Modifier.fillMaxSize(0.58f))
       SocialPlatform.OTHER ->
         Icon(
-          imageVector = Icons.Filled.Language,
+          imageVector = AppIcons.Language,
           contentDescription = null,
           tint = Color.White,
           modifier = Modifier.fillMaxSize(0.60f),

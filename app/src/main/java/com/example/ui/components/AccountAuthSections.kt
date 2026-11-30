@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,13 +20,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -254,7 +251,7 @@ internal fun SignedOutAuthContent(
               modifier = Modifier.testTag("toggle_login_password_visibility"),
             ) {
               Icon(
-                imageVector = if (showLoginPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                imageVector = if (showLoginPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
                 contentDescription = if (showLoginPassword) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
                 tint = Color.White.copy(alpha = 0.72f),
               )
@@ -408,7 +405,7 @@ internal fun SignedOutAuthContent(
               modifier = Modifier.testTag("toggle_register_password_visibility"),
             ) {
               Icon(
-                imageVector = if (showRegisterPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                imageVector = if (showRegisterPassword) AppIcons.VisibilityOff else AppIcons.Visibility,
                 contentDescription = if (showRegisterPassword) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
                 tint = Color.White.copy(alpha = 0.72f),
               )
@@ -535,7 +532,7 @@ internal fun SignedInAccountContent(
         horizontalArrangement = Arrangement.Center,
       ) {
         Icon(
-          imageVector = Icons.Filled.Tune,
+          imageVector = AppIcons.Tune,
           contentDescription = null,
           tint = Color.White,
           modifier = Modifier.size(18.dp),
@@ -571,7 +568,7 @@ internal fun SignedInAccountContent(
         )
       } else {
         Icon(
-          imageVector = Icons.AutoMirrored.Filled.Logout,
+          imageVector = AppIcons.Logout,
           contentDescription = null,
           tint = VibrantPink,
           modifier = Modifier.size(18.dp),

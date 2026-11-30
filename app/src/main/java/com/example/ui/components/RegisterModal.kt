@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -28,11 +29,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,11 +71,12 @@ import com.example.data.arabCountries
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
+import com.example.model.CustomSocialPlatformRule
+import com.example.model.SocialLinkFieldState
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.model.buildWhatsAppLink
-import com.example.model.detectSocialPlatform
 import com.example.model.extractLocalWhatsAppNumber
-import com.example.model.normalizeExternalUrl
 import com.example.ui.theme.CyanFrameStart
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
@@ -101,6 +100,7 @@ fun RegisterModal(
   onDismiss: () -> Unit,
   approvedDefaultGlowTheme: CardGlowTheme = CardGlowTheme.PURPLE,
   approvedDefaultFrameStyle: CardFrameStyle = CardFrameStyle.GLOW,
+  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
   onSubmit: (
     editingAdId: String?,
     name: String,
@@ -157,27 +157,16 @@ fun RegisterModal(
   var showNameError by remember(editingAd?.id) { mutableStateOf(false) }
   var showSocialError by remember(editingAd?.id) { mutableStateOf(false) }
 
-  val normalizedLinks =
-    remember(additionalLinks) {
-      additionalLinks.map { raw ->
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
-          null
-        } else {
-          normalizeExternalUrl(trimmed)
-        }
-      }
+  // Real-time strict URL & duplicate platform/account validation
+  val linksValidation =
+    remember(additionalLinks, extraAllowedPlatforms) {
+      SocialLinkValidator.validateSocialLinksList(additionalLinks, extraAllowedPlatforms)
     }
-  val invalidLinkIndices =
-    remember(additionalLinks, normalizedLinks) {
-      additionalLinks.indices.filter { idx ->
-        additionalLinks[idx].isNotBlank() && normalizedLinks[idx] == null
-      }.toSet()
-    }
+
   val hasAtLeastOneSocial =
     buildWhatsAppLink(whatsappNumber, selectedCountry.dialCode) != null ||
-      normalizedLinks.any { it != null }
-  val hasAnyLinkViolation = invalidLinkIndices.isNotEmpty()
+      linksValidation.validLinks.isNotEmpty()
+  val hasAnyLinkViolation = linksValidation.hasErrors
 
   val photoPickerLauncher =
     rememberLauncherForActivityResult(
@@ -383,7 +372,7 @@ fun RegisterModal(
               contentAlignment = Alignment.Center,
             ) {
               Icon(
-                imageVector = Icons.Filled.AddAPhoto,
+                imageVector = AppIcons.AddAPhoto,
                 contentDescription = "رفع صورة",
                 tint = Color.White,
                 modifier = Modifier.size(22.dp),
@@ -491,12 +480,24 @@ fun RegisterModal(
 
       Spacer(modifier = Modifier.height(12.dp))
 
-      // 4b. Additional social account links with automatic platform detection
+      // 4b. Whitelisted social account links with real-time validation & duplicate detection
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         additionalLinks.forEachIndexed { index, rawUrl ->
-          val normalized = normalizedLinks.getOrNull(index)
-          val detectedPlatform = if (normalized != null) detectSocialPlatform(normalized) else null
-          val isErrorState = index in invalidLinkIndices
+          val fieldState = linksValidation.fieldStates.getOrNull(index) ?: SocialLinkFieldState.Empty
+          val validInfo = (fieldState as? SocialLinkFieldState.Valid)?.validated
+          val rejectedInfo = fieldState as? SocialLinkFieldState.Rejected
+          val duplicateInfo = fieldState as? SocialLinkFieldState.Duplicate
+          val isErrorState = rejectedInfo != null || duplicateInfo != null
+
+          val customBorderColors =
+            if (duplicateInfo != null) {
+              fieldColors.copy(
+                errorIndicatorColor = WarmAmber,
+                errorLabelColor = WarmAmber,
+              )
+            } else {
+              fieldColors
+            }
 
           Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -518,8 +519,9 @@ fun RegisterModal(
                   Text(
                     text =
                       when {
-                        detectedPlatform != null -> "حساب ${detectedPlatform.displayNameAr}"
-                        isErrorState -> "رابط غير صالح"
+                        validInfo != null -> "حساب ${validInfo.platformDisplayNameAr} (معتمد)"
+                        duplicateInfo != null -> "منصة مكررة (${duplicateInfo.platformDisplayNameAr})"
+                        rejectedInfo != null -> "رابط غير معتمد"
                         else -> "رابط حساب تواصل اجتماعي"
                       },
                   )
@@ -533,9 +535,9 @@ fun RegisterModal(
                 isError = isErrorState,
                 leadingIcon = {
                   when {
-                    detectedPlatform != null ->
+                    validInfo != null ->
                       SocialPlatformIconButton(
-                        platform = detectedPlatform,
+                        platform = validInfo.platform,
                         onClick = {},
                         iconSize = 26.dp,
                         modifier = Modifier.testTag("detected_platform_icon_$index"),
@@ -544,12 +546,12 @@ fun RegisterModal(
                       Icon(
                         imageVector = Icons.Filled.Warning,
                         contentDescription = "تحذير",
-                        tint = AlertRed,
+                        tint = if (duplicateInfo != null) WarmAmber else AlertRed,
                         modifier = Modifier.size(22.dp),
                       )
                     else ->
                       Icon(
-                        imageVector = Icons.Filled.Link,
+                        imageVector = AppIcons.Link,
                         contentDescription = null,
                         tint = Color.White.copy(alpha = 0.55f),
                         modifier = Modifier.size(20.dp),
@@ -572,7 +574,7 @@ fun RegisterModal(
                         modifier = Modifier.testTag("remove_social_input_$index"),
                       ) {
                         Icon(
-                          imageVector = Icons.Filled.DeleteOutline,
+                          imageVector = AppIcons.DeleteOutline,
                           contentDescription = "حذف الرابط",
                           tint = VibrantPink,
                         )
@@ -585,17 +587,25 @@ fun RegisterModal(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = RoundedCornerShape(12.dp),
-                colors = fieldColors,
+                colors = customBorderColors,
                 modifier = Modifier.weight(1f).testTag("register_social_input_$index"),
               )
             }
 
-            if (isErrorState) {
+            // Immediate visual alert card below field for Rejected or Duplicate link
+            if (rejectedInfo != null) {
               SocialLinkAlertCard(
-                title = "رابط غير صالح",
-                message = "يرجى إدخال رابط موقع أو حساب صحيح (مثال: instagram.com/username).",
+                title = rejectedInfo.title,
+                message = rejectedInfo.message,
                 isDuplicate = false,
                 testTag = "social_link_rejected_alert_$index",
+              )
+            } else if (duplicateInfo != null) {
+              SocialLinkAlertCard(
+                title = duplicateInfo.title,
+                message = duplicateInfo.message,
+                isDuplicate = true,
+                testTag = "social_link_duplicate_alert_$index",
               )
             }
           }
@@ -643,7 +653,7 @@ fun RegisterModal(
         submitError?.takeIf { it.isNotBlank() }
           ?: when {
             showNameError -> "يرجى إدخال الاسم المعروض أولاً."
-            hasAnyLinkViolation -> "يرجى تصحيح الروابط غير الصالحة قبل النشر."
+            hasAnyLinkViolation -> linksValidation.firstErrorMessage
             showSocialError -> "يرجى إدخال رقم واتساب أو رابط حساب تواصل معتمد واحد على الأقل."
             else -> null
           }

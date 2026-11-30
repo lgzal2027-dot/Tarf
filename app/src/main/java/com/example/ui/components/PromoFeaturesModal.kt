@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,10 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FlashOn
-import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,19 +97,19 @@ fun PromoFeaturesModal(
 
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FeatureItemRow(
-          icon = Icons.Filled.Verified,
+          icon = AppIcons.Verified,
           accent = CyanFrameStart,
           title = "شارة التوثيق الزرقاء",
           subtitle = "تميّز بعلامة التوثيق بجانب اسمك لزيادة الثقة والتفاعل.",
         )
         FeatureItemRow(
-          icon = Icons.Filled.AutoAwesome,
+          icon = AppIcons.AutoAwesome,
           accent = PromoPurpleGlow,
           title = "إطارات نيون متوهجة",
           subtitle = "اختر لون الإطار المتوهج الخاص ببطاقتك لجذب الانتباه فوراً.",
         )
         FeatureItemRow(
-          icon = Icons.Filled.FlashOn,
+          icon = AppIcons.FlashOn,
           accent = WarmAmber,
           title = "تثبيت في الصف الأول",
           subtitle = "ظهور فوري في أعلى شبكة المعلنين مع دعم جميع منصات التواصل.",

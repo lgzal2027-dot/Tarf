@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,9 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -211,7 +210,7 @@ fun FilterChipsRow(
         } else {
           Spacer(modifier = Modifier.width(4.dp))
           Icon(
-            imageVector = Icons.Filled.Tune,
+            imageVector = AppIcons.Tune,
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.55f),
             modifier = Modifier.size(15.dp),
@@ -255,7 +254,7 @@ fun FilterChipsRow(
 
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
-          imageVector = Icons.Filled.Schedule,
+          imageVector = AppIcons.Schedule,
           contentDescription = null,
           tint = CyanFrameStart.copy(alpha = 0.85f),
           modifier = Modifier.size(12.dp),
@@ -312,7 +311,7 @@ fun FilterChipsRow(
         ) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-              imageVector = Icons.Filled.Tune,
+              imageVector = AppIcons.Tune,
               contentDescription = null,
               tint = CyanFrameStart,
               modifier = Modifier.size(22.dp),

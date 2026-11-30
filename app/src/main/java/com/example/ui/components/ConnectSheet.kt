@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,10 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.AlertDialog
@@ -54,8 +52,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.model.AdvertiserAd
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
-import com.example.model.normalizeExternalUrl
+import com.example.model.SocialLinkValidator
 import com.example.ui.theme.CyanFrameStart
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
@@ -70,6 +69,7 @@ fun ConnectSheet(
   ad: AdvertiserAd,
   isOwner: Boolean = false,
   isDeleting: Boolean = false,
+  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
   onDismiss: () -> Unit,
   onSocialClick: (SocialLink) -> Unit,
   onOpenChat: (AdvertiserAd) -> Unit,
@@ -191,7 +191,7 @@ fun ConnectSheet(
           horizontalArrangement = Arrangement.Center,
         ) {
           Icon(
-            imageVector = Icons.AutoMirrored.Filled.Chat,
+            imageVector = AppIcons.Chat,
             contentDescription = null,
             tint = Color.White,
             modifier = Modifier.size(18.dp),
@@ -208,8 +208,11 @@ fun ConnectSheet(
       Spacer(modifier = Modifier.height(16.dp))
 
       val safeClickableLinks =
-        remember(ad.socialLinks) {
-          ad.socialLinks.filter { normalizeExternalUrl(it.url) != null }
+        remember(ad.socialLinks, extraAllowedPlatforms) {
+          SocialLinkValidator.filterSafeClickableLinks(
+            links = ad.socialLinks,
+            extraPlatforms = extraAllowedPlatforms,
+          )
         }
       val hiddenLegacyCount = (ad.socialLinks.size - safeClickableLinks.size).coerceAtLeast(0)
 
@@ -250,7 +253,7 @@ fun ConnectSheet(
               )
             }
             Icon(
-              imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+              imageVector = AppIcons.OpenInNew,
               contentDescription = "فتح الرابط",
               tint = Color.White.copy(alpha = 0.65f),
               modifier = Modifier.size(18.dp),
@@ -332,7 +335,7 @@ fun ConnectSheet(
               )
             } else {
               Icon(
-                imageVector = Icons.Filled.DeleteOutline,
+                imageVector = AppIcons.DeleteOutline,
                 contentDescription = null,
                 tint = VibrantPink,
                 modifier = Modifier.size(18.dp),

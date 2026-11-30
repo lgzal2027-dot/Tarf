@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppIcons
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -23,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocationOn
@@ -60,6 +60,7 @@ import coil.compose.AsyncImage
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
 import com.example.ui.theme.CyanFrameEnd
 import com.example.ui.theme.CyanFrameMid
@@ -249,6 +250,7 @@ fun AdvertiserCard(
   onSocialClick: (SocialLink) -> Unit,
   onOpenChat: (AdvertiserAd) -> Unit,
   modifier: Modifier = Modifier,
+  extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList(),
 ) {
   val favScale by
     animateFloatAsState(
@@ -449,6 +451,7 @@ fun AdvertiserCard(
         adId = ad.id,
         socialLinks = ad.socialLinks,
         onLinkClick = onSocialClick,
+        extraAllowedPlatforms = extraAllowedPlatforms,
         modifier =
           Modifier
             .align(Alignment.BottomCenter)
@@ -491,7 +494,7 @@ fun AdvertiserCard(
       horizontalArrangement = Arrangement.Center,
     ) {
       Icon(
-        imageVector = if (isOwner) Icons.Filled.Edit else Icons.AutoMirrored.Filled.Chat,
+        imageVector = if (isOwner) Icons.Filled.Edit else AppIcons.Chat,
         contentDescription = null,
         tint = Color.White,
         modifier = Modifier.size(14.dp),

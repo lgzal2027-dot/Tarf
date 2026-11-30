@@ -5,9 +5,10 @@ import com.example.BuildConfig
 import com.example.model.AdvertiserAd
 import com.example.model.CardFrameStyle
 import com.example.model.CardGlowTheme
+import com.example.model.CustomSocialPlatformRule
 import com.example.model.SocialLink
+import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
-import com.example.model.detectSocialPlatform
 import com.example.model.normalizeExternalUrl
 import com.example.ui.ChatMessageItem
 import java.util.Locale
@@ -151,30 +152,10 @@ class SupabaseAdsRepository(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AdsCloudRepository {
 
-  private val writeMutex = Mutex()
+  @Volatile
+  var extraAllowedPlatformsProvider: () -> List<CustomSocialPlatformRule> = { emptyList() }
 
-  private fun sanitizeSubmittedLinks(socialLinks: List<SocialLink>): List<SocialLink> {
-    val sanitized = mutableListOf<SocialLink>()
-    val seen = mutableSetOf<String>()
-    for (link in socialLinks) {
-      val normalized =
-        normalizeExternalUrl(link.url)
-          ?: throw IllegalArgumentException("يوجد رابط تواصل غير صالح.")
-      if (seen.add(normalized.lowercase(Locale.US))) {
-        val platform =
-          if (link.platform == SocialPlatform.WHATSAPP) {
-            SocialPlatform.WHATSAPP
-          } else {
-            detectSocialPlatform(normalized) ?: link.platform
-          }
-        sanitized.add(SocialLink(platform = platform, url = normalized))
-      }
-    }
-    if (sanitized.isEmpty()) {
-      throw IllegalArgumentException("يرجى إدخال وسيلة تواصل واحدة على الأقل.")
-    }
-    return sanitized
-  }
+  private val writeMutex = Mutex()
 
   private val client: OkHttpClient =
     OkHttpClient.Builder()
@@ -480,7 +461,10 @@ class SupabaseAdsRepository(
         runSuspendCatching {
           validateUid(ownerUid)
           val cleanAdId = editingAdId?.let { validateRecordId(it) }
-          val validatedLinks = sanitizeSubmittedLinks(socialLinks)
+          val validatedLinks =
+            SocialLinkValidator
+              .validateSubmittedCardLinks(socialLinks, extraAllowedPlatformsProvider())
+              .getOrThrow()
           val baseUrl = requireBaseHttpUrl()
           var activeToken = requireVerifiedAdminToken(forceRefresh = false)
           var hasRefreshed = false
@@ -694,7 +678,10 @@ class SupabaseAdsRepository(
       writeMutex.withLock {
         runSuspendCatching {
           validateUid(ownerUid)
-          val validatedLinks = sanitizeSubmittedLinks(socialLinks)
+          val validatedLinks =
+            SocialLinkValidator
+              .validateSubmittedCardLinks(socialLinks, extraAllowedPlatformsProvider())
+              .getOrThrow()
           val baseUrl = requireBaseHttpUrl()
           var activeToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
           var hasRefreshed = false
@@ -797,7 +784,10 @@ class SupabaseAdsRepository(
         runSuspendCatching {
           validateUid(ownerUid)
           val cleanAdId = validateRecordId(adId)
-          val validatedLinks = sanitizeSubmittedLinks(socialLinks)
+          val validatedLinks =
+            SocialLinkValidator
+              .validateSubmittedCardLinks(socialLinks, extraAllowedPlatformsProvider())
+              .getOrThrow()
 
           val baseUrl = requireBaseHttpUrl()
           var activeToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
