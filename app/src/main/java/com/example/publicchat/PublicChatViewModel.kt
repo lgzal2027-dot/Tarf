@@ -29,7 +29,7 @@ data class PublicChatUiState(
   val isPublicChatOpen: Boolean = false,
   val isOnlineMembersSheetOpen: Boolean = false,
   val isPrivateInboxOpen: Boolean = false,
-  val isColorPickerDialogOpen: Boolean = false,
+  val isMemberSettingsDialogOpen: Boolean = false,
   val isGuestReminderVisible: Boolean = true,
   // Guest entry dialog state (strictly per-session, never persisted to disk)
   val isNicknameDialogOpen: Boolean = false,
@@ -39,10 +39,11 @@ data class PublicChatUiState(
   val nicknameError: String? = null,
   val isConfirmingNickname: Boolean = false,
   val guestSession: GuestChatSession? = null,
-  // Registered member identity & persistent color preference
+  // Registered member identity & persistent chat name + color preferences
   val registeredIdentity: RegisteredChatIdentity? = null,
   val memberColorKey: String = ChatColorOption.Default.key,
-  val isSavingColor: Boolean = false,
+  val isSavingMemberSettings: Boolean = false,
+  val memberSettingsError: String? = null,
   val activeDisplayName: String = "",
   // Member profile action popup (request private chat)
   val selectedMemberForAction: PublicChatParticipant? = null,
@@ -131,6 +132,7 @@ class PublicChatViewModel(
   private var inboxRealtimeCollectorJobs: List<Job> = emptyList()
 
   private var isForegroundActive: Boolean = false
+  private var publicRealtimeConnectedUid: String? = null
   private var lastPublicSentAtMs: Long = 0L
   private var lastPublicSentText: String = ""
   private var chosenMemberDisplayName: String? = null
@@ -184,7 +186,9 @@ class PublicChatViewModel(
           memberColorKey = ChatColorOption.Default.key,
           activeDisplayName = currentGuest?.nickname.orEmpty(),
           isPrivateInboxOpen = false,
-          isColorPickerDialogOpen = false,
+          isMemberSettingsDialogOpen = false,
+          isSavingMemberSettings = false,
+          memberSettingsError = null,
           selectedMemberForAction = null,
           privateRequests = emptyList(),
           privateConversations = emptyList(),
@@ -197,9 +201,22 @@ class PublicChatViewModel(
           privateConnectionState = RealtimeConnectionState.DISCONNECTED,
         )
       }
-      syncActivePresenceIfInRoom()
+      if (previousUid != null && publicRealtimeHandle != null && (isForegroundActive || _uiState.value.isPublicChatOpen)) {
+        disconnectPublicRealtime()
+        ensurePublicRealtimeConnected()
+      } else {
+        syncActivePresenceIfInRoom()
+      }
       return
     }
+
+    val uidChanged = previousUid != identity.uid
+    if (uidChanged) {
+      chosenMemberDisplayName = null
+    }
+
+    val preservedColorKey =
+      if (!uidChanged) _uiState.value.memberColorKey else ChatColorOption.fromKey(identity.colorKey).key
 
     val resolvedDisplayName =
       chosenMemberDisplayName?.takeIf { it.isNotBlank() }
@@ -208,19 +225,38 @@ class PublicChatViewModel(
     val pendingPartner = _uiState.value.pendingPrivatePartnerAfterAuth
     _uiState.update { state ->
       state.copy(
-        registeredIdentity = identity,
+        registeredIdentity =
+          identity.copy(
+            displayName = resolvedDisplayName,
+            colorKey = preservedColorKey,
+            avatarUrl = identity.avatarUrl ?: if (!uidChanged) state.registeredIdentity?.avatarUrl else null,
+          ),
+        memberColorKey = preservedColorKey,
         activeDisplayName = resolvedDisplayName,
         pendingPrivatePartnerAfterAuth = if (pendingPartner != null) null else state.pendingPrivatePartnerAfterAuth,
       )
     }
 
-    if (previousUid != identity.uid) {
+    if (uidChanged) {
+      if (previousUid != null) {
+        disconnectPrivateRealtime()
+        disconnectUserInboxRealtime()
+      }
       loadMemberChatSettings(identity)
       refreshPrivateInboxAndRequests(identity.uid)
-      if (isForegroundActive) {
+      if (isForegroundActive || _uiState.value.isPublicChatOpen) {
+        if (publicRealtimeHandle != null && publicRealtimeConnectedUid != identity.uid) {
+          disconnectPublicRealtime()
+          ensurePublicRealtimeConnected()
+        } else if (publicRealtimeHandle == null) {
+          ensurePublicRealtimeConnected()
+        } else {
+          syncActivePresenceIfInRoom()
+        }
         ensureUserInboxRealtimeConnected(identity.uid)
+      } else {
+        syncActivePresenceIfInRoom()
       }
-      syncActivePresenceIfInRoom()
     }
 
     // Returning visitor after signing in: open member action sheet to send private chat request cleanly
@@ -241,19 +277,31 @@ class PublicChatViewModel(
       val result =
         withContext(ioDispatcher) {
           repository.fetchOrUpdateMemberChatSettings(
+            displayName = null,
             colorKey = null,
             avatarUrl = identity.avatarUrl,
+            expectedUid = identity.uid,
           )
         }
       result.onSuccess { settings ->
         if (_uiState.value.registeredIdentity?.uid != identity.uid) return@onSuccess
         val resolvedColor = ChatColorOption.fromKey(settings.colorKey).key
+        val savedDisplayName = settings.displayName?.trim()?.takeIf { it.isNotBlank() }
+        if (savedDisplayName != null) {
+          chosenMemberDisplayName = savedDisplayName
+        }
         _uiState.update { state ->
+          val effectiveName =
+            savedDisplayName
+              ?: chosenMemberDisplayName?.takeIf { it.isNotBlank() }
+              ?: state.activeDisplayName.ifBlank { identity.displayName.trim().ifBlank { "عضو" } }
           state.copy(
             memberColorKey = resolvedColor,
             selectedColorKey = resolvedColor,
+            activeDisplayName = effectiveName,
             registeredIdentity =
               state.registeredIdentity?.copy(
+                displayName = effectiveName,
                 colorKey = resolvedColor,
                 avatarUrl = state.registeredIdentity.avatarUrl ?: settings.avatarUrl,
               ),
@@ -264,44 +312,101 @@ class PublicChatViewModel(
     }
   }
 
-  fun openColorPickerDialog() {
+  fun openMemberSettingsDialog() {
     if (!_uiState.value.isRegisteredUser) return
     _uiState.update {
       it.copy(
-        isColorPickerDialogOpen = true,
+        isMemberSettingsDialogOpen = true,
+        memberSettingsError = null,
         selectedColorKey = it.memberColorKey,
       )
     }
   }
 
-  fun dismissColorPickerDialog() {
-    if (_uiState.value.isSavingColor) return
-    _uiState.update { it.copy(isColorPickerDialogOpen = false) }
+  fun dismissMemberSettingsDialog() {
+    if (_uiState.value.isSavingMemberSettings) return
+    _uiState.update {
+      it.copy(
+        isMemberSettingsDialogOpen = false,
+        memberSettingsError = null,
+      )
+    }
   }
 
-  fun updateMemberChatColor(colorOption: ChatColorOption) {
-    val identity = _uiState.value.registeredIdentity ?: return
-    if (_uiState.value.isSavingColor) return
+  fun clearMemberSettingsError() {
+    _uiState.update { it.copy(memberSettingsError = null) }
+  }
+
+  fun saveMemberIdentitySettings(
+    rawDisplayName: String,
+    colorOption: ChatColorOption,
+  ) {
+    val state = _uiState.value
+    val identity = state.registeredIdentity ?: return
+    if (state.isSavingMemberSettings) return
+
+    val currentUid = identity.uid
+    val otherRecentNames =
+      (state.messages.filterNot { it.isOwnedBy(currentUid, null) }.map { it.displayName } +
+        state.onlineMembers.filterNot { it.senderUid == currentUid }.map { it.displayName })
+
+    val validation =
+      PublicChatValidators.validateNickname(
+        raw = rawDisplayName,
+        existingOtherNames = otherRecentNames,
+        allowReservedForAdmin = identity.isAdmin,
+      )
+
+    if (validation is NicknameValidationResult.Invalid) {
+      _uiState.update { it.copy(memberSettingsError = validation.reasonAr) }
+      return
+    }
+
+    val cleanName = (validation as NicknameValidationResult.Valid).normalized
+
     viewModelScope.launch {
-      _uiState.update { it.copy(isSavingColor = true, publicErrorMessage = null) }
+      _uiState.update {
+        it.copy(
+          isSavingMemberSettings = true,
+          memberSettingsError = null,
+          publicErrorMessage = null,
+        )
+      }
       val result =
         withContext(ioDispatcher) {
           repository.fetchOrUpdateMemberChatSettings(
+            displayName = cleanName,
             colorKey = colorOption.key,
             avatarUrl = identity.avatarUrl,
+            expectedUid = identity.uid,
           )
         }
       result
         .onSuccess { saved ->
-          val cleanKey = ChatColorOption.fromKey(saved.colorKey).key
-          _uiState.update { state ->
-            state.copy(
-              memberColorKey = cleanKey,
-              selectedColorKey = cleanKey,
-              registeredIdentity = state.registeredIdentity?.copy(colorKey = cleanKey),
-              isSavingColor = false,
-              isColorPickerDialogOpen = false,
-              publicInfoBanner = "تم تحديث لون اسمك ورسائلك إلى ${colorOption.labelAr} وحفظه لحسابك.",
+          if (_uiState.value.registeredIdentity?.uid != identity.uid) {
+            _uiState.update { it.copy(isSavingMemberSettings = false) }
+            return@onSuccess
+          }
+          val persistedName = saved.displayName?.trim()?.takeIf { it.isNotBlank() } ?: cleanName
+          val persistedColor = ChatColorOption.fromKey(saved.colorKey).key
+          val persistedColorOption = ChatColorOption.fromKey(persistedColor)
+          chosenMemberDisplayName = persistedName
+          _uiState.update { current ->
+            current.copy(
+              activeDisplayName = persistedName,
+              memberColorKey = persistedColor,
+              selectedColorKey = persistedColor,
+              registeredIdentity =
+                current.registeredIdentity?.copy(
+                  displayName = persistedName,
+                  colorKey = persistedColor,
+                  avatarUrl = current.registeredIdentity.avatarUrl ?: saved.avatarUrl,
+                ),
+              isSavingMemberSettings = false,
+              isMemberSettingsDialogOpen = false,
+              memberSettingsError = null,
+              publicInfoBanner =
+                "تم حفظ التعديلات بنجاح ($persistedName • ${persistedColorOption.labelAr}).",
             )
           }
           syncActivePresenceIfInRoom()
@@ -309,8 +414,8 @@ class PublicChatViewModel(
         .onFailure { error ->
           _uiState.update {
             it.copy(
-              isSavingColor = false,
-              publicErrorMessage = error.message ?: "تعذر حفظ لون الكتابة حالياً.",
+              isSavingMemberSettings = false,
+              memberSettingsError = error.message ?: "تعذر حفظ تعديلات الاسم واللون حالياً.",
             )
           }
         }
@@ -521,7 +626,7 @@ class PublicChatViewModel(
           publicErrorMessage = null,
         )
       }
-      updateMemberChatColor(chosenColor)
+      saveMemberIdentitySettings(cleanName, chosenColor)
       ensurePublicRealtimeConnected()
       syncActivePresenceIfInRoom()
       return
@@ -605,7 +710,8 @@ class PublicChatViewModel(
         isPublicChatOpen = false,
         isOnlineMembersSheetOpen = false,
         isPrivateInboxOpen = false,
-        isColorPickerDialogOpen = false,
+        isMemberSettingsDialogOpen = false,
+        memberSettingsError = null,
         selectedMemberForAction = null,
         activePrivatePartner = null,
         activePrivateConversation = null,
@@ -1240,6 +1346,7 @@ class PublicChatViewModel(
         initialActiveMember = activeMember,
       ) ?: return
     publicRealtimeHandle = handle
+    publicRealtimeConnectedUid = _uiState.value.registeredIdentity?.uid
 
     val stateJob =
       viewModelScope.launch {
@@ -1290,6 +1397,7 @@ class PublicChatViewModel(
     publicRealtimeCollectorJobs = emptyList()
     publicRealtimeHandle?.close()
     publicRealtimeHandle = null
+    publicRealtimeConnectedUid = null
     _uiState.update {
       it.copy(
         connectionState = RealtimeConnectionState.DISCONNECTED,

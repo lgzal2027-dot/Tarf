@@ -19,10 +19,18 @@ import com.example.publicchat.PublicChatRepository
 import com.example.publicchat.PublicChatSenderType
 import com.example.publicchat.PublicChatValidators
 import com.example.publicchat.PublicChatViewModel
+import com.example.publicchat.FirebaseAuthTokenProvider
 import com.example.publicchat.RealtimeConnectionState
 import com.example.publicchat.RegisteredChatIdentity
+import com.example.publicchat.ResolvedFirebaseAuthToken
+import com.example.publicchat.SupabasePublicChatRealtimeSession
+import com.example.publicchat.SupabasePublicChatRepository
 import com.example.publicchat.UploadedGuestAvatar
 import com.example.publicchat.UserPrivateInboxRealtimeHandle
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -222,28 +230,34 @@ private class FakePublicChatRepository(
   }
 
   override suspend fun fetchOrUpdateMemberChatSettings(
+    displayName: String?,
     colorKey: String?,
     avatarUrl: String?,
+    expectedUid: String?,
   ): Result<MemberChatSettings> {
-    val uid = activeCallerUid ?: "uid_default"
+    val uid = activeCallerUid ?: expectedUid ?: return Result.failure(IllegalStateException("يرجى تسجيل الدخول بحسابك لحفظ إعدادات الدردشة."))
+    if (!expectedUid.isNullOrBlank() && activeCallerUid != null && expectedUid != activeCallerUid) {
+      return Result.failure(IllegalStateException("تغيّرت جلسة الحساب الحالية، يرجى إعادة فتح الدردشة والمحاولة مجدداً."))
+    }
     val existing = memberSettingsByUid[uid]
-    val next =
+    val nextColor =
       if (colorKey != null) {
         if (!ChatColorOption.isAllowedKey(colorKey)) {
           return Result.failure(IllegalArgumentException("لون غير معتمد."))
         }
-        MemberChatSettings(
-          userUid = uid,
-          colorKey = colorKey,
-          avatarUrl = avatarUrl ?: existing?.avatarUrl,
-        )
+        colorKey
       } else {
-        existing ?: MemberChatSettings(
-          userUid = uid,
-          colorKey = ChatColorOption.Default.key,
-          avatarUrl = avatarUrl,
-        )
+        existing?.colorKey ?: ChatColorOption.Default.key
       }
+    val nextDisplayName =
+      displayName?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.displayName
+    val next =
+      MemberChatSettings(
+        userUid = uid,
+        displayName = nextDisplayName,
+        colorKey = nextColor,
+        avatarUrl = avatarUrl ?: existing?.avatarUrl,
+      )
     memberSettingsByUid[uid] = next
     return Result.success(next)
   }
@@ -284,18 +298,23 @@ private class FakePublicChatRepository(
     body: String,
     clientNonce: String,
   ): Result<PublicChatMessage> {
+    if (activeCallerUid != null && activeCallerUid != identity.uid) {
+      return Result.failure(IllegalStateException("تغيّرت جلسة الحساب الحالية، يرجى إعادة فتح الدردشة والمحاولة مجدداً."))
+    }
     val existing = publicMessages.firstOrNull { it.clientNonce == clientNonce }
     if (existing != null) return Result.success(existing)
     idCounter += 1
     val sec = idCounter.toString().padStart(4, '0')
-    val colorKey = memberSettingsByUid[identity.uid]?.colorKey ?: identity.colorKey
+    val saved = memberSettingsByUid[identity.uid]
+    val effectiveName = saved?.displayName?.takeIf { it.isNotBlank() } ?: displayName
+    val colorKey = saved?.colorKey ?: identity.colorKey
     val msg =
       PublicChatMessage(
         id = "pub_$idCounter",
         senderType = PublicChatSenderType.REGISTERED,
         senderUid = identity.uid,
         guestSessionId = null,
-        displayName = displayName,
+        displayName = effectiveName,
         avatarUrl = identity.avatarUrl,
         colorKey = colorKey,
         body = body,
@@ -773,14 +792,17 @@ class PublicChatUnitTest {
     assertEquals(ChatColorOption.GREEN.key, firstSent.colorKey)
     assertEquals("https://example.com/faisal.png", firstSent.avatarUrl)
 
-    // Registered user updates color to GOLD -> persisted & synced to presence
-    vm.openColorPickerDialog()
-    assertTrue(vm.uiState.value.isColorPickerDialogOpen)
-    vm.updateMemberChatColor(ChatColorOption.GOLD)
+    // Registered user updates display name + color together -> persisted & synced to presence
+    vm.openMemberSettingsDialog()
+    assertTrue(vm.uiState.value.isMemberSettingsDialogOpen)
+    vm.saveMemberIdentitySettings("فيصل النجم", ChatColorOption.GOLD)
     advanceUntilIdle()
-    assertFalse(vm.uiState.value.isColorPickerDialogOpen)
+    assertFalse(vm.uiState.value.isMemberSettingsDialogOpen)
+    assertEquals("فيصل النجم", vm.uiState.value.activeDisplayName)
     assertEquals(ChatColorOption.GOLD.key, vm.uiState.value.memberColorKey)
+    assertEquals("فيصل النجم", repo.memberSettingsByUid["uid_faisal"]?.displayName)
     assertEquals(ChatColorOption.GOLD.key, repo.memberSettingsByUid["uid_faisal"]?.colorKey)
+    assertEquals("فيصل النجم", repo.openedPublicHandles.last().activeTrackedMember?.displayName)
     assertEquals(ChatColorOption.GOLD.key, repo.openedPublicHandles.last().activeTrackedMember?.colorKey)
   }
 
@@ -1128,4 +1150,650 @@ class PublicChatUnitTest {
     advanceUntilIdle()
     assertEquals(2, repo.openedPublicHandles.size)
   }
+
+  // Mandatory Scenario 1, 2, 3, 4, 5, 10:
+  // Email & Google signed-in members send messages, exit/re-enter chat, edit display name + color together,
+  // persist across app restart (new ViewModel), update realtime presence, and reject invalid/reserved names.
+  @Test
+  fun `member identity settings persist across restart exit reenter and apply to subsequent messages and presence`() =
+    runTest {
+      val repo = FakePublicChatRepository(seedMessages())
+      repo.activeCallerUid = "uid_email_user"
+      val vm1 = PublicChatViewModel(repo, InMemoryGuestSessionStore(), ioDispatcher = testDispatcher, clockMs = { currentTimeMs })
+      vm1.setForegroundActive(true)
+      vm1.onAuthSessionChanged(
+        RegisteredChatIdentity(
+          uid = "uid_email_user",
+          displayName = "خالد",
+          avatarUrl = null,
+        ),
+      )
+      vm1.onEnterPublicChatClicked()
+      advanceUntilIdle()
+
+      // 1. Email/password signed-in member sends message immediately without login prompt
+      vm1.sendPublicMessage("السلام عليكم يا أصدقاء")
+      advanceUntilIdle()
+      assertNull(vm1.uiState.value.publicErrorMessage)
+      assertEquals("خالد", vm1.uiState.value.messages.last().displayName)
+      assertEquals("uid_email_user", vm1.uiState.value.messages.last().senderUid)
+
+      // 2. Exit public chat and re-enter without signing out -> retains identity & sends message
+      vm1.closePublicChat()
+      assertFalse(vm1.uiState.value.isPublicChatOpen)
+      assertEquals("uid_email_user", vm1.uiState.value.registeredIdentity?.uid)
+      vm1.onEnterPublicChatClicked()
+      advanceUntilIdle()
+      assertTrue(vm1.uiState.value.isPublicChatOpen)
+      currentTimeMs += 2_000L
+      vm1.sendPublicMessage("عدت للدردشة مجدداً")
+      advanceUntilIdle()
+      assertNull(vm1.uiState.value.publicErrorMessage)
+      assertEquals("عدت للدردشة مجدداً", vm1.uiState.value.messages.last().body)
+
+      // 3. Invalid reserved name rejected inside unified dialog without closing dialog
+      vm1.openMemberSettingsDialog()
+      assertTrue(vm1.uiState.value.isMemberSettingsDialogOpen)
+      vm1.saveMemberIdentitySettings("أدمن", ChatColorOption.PURPLE)
+      assertTrue(vm1.uiState.value.isMemberSettingsDialogOpen)
+      assertNotNull(vm1.uiState.value.memberSettingsError)
+
+      // 4. Valid name + color saved atomically -> updates state, presence, and subsequent messages
+      vm1.saveMemberIdentitySettings("أبو ريان", ChatColorOption.PINK)
+      advanceUntilIdle()
+      assertFalse(vm1.uiState.value.isMemberSettingsDialogOpen)
+      assertNull(vm1.uiState.value.memberSettingsError)
+      assertEquals("أبو ريان", vm1.uiState.value.activeDisplayName)
+      assertEquals(ChatColorOption.PINK.key, vm1.uiState.value.memberColorKey)
+      assertEquals("أبو ريان", repo.openedPublicHandles.last().activeTrackedMember?.displayName)
+      assertEquals(ChatColorOption.PINK.key, repo.openedPublicHandles.last().activeTrackedMember?.colorKey)
+
+      currentTimeMs += 2_000L
+      vm1.sendPublicMessage("رسالة بالاسم واللون الجديد")
+      advanceUntilIdle()
+      val styledMsg = vm1.uiState.value.messages.last()
+      assertEquals("أبو ريان", styledMsg.displayName)
+      assertEquals(ChatColorOption.PINK.key, styledMsg.colorKey)
+
+      // 5. Simulate full app restart (brand new ViewModel receiving default Firebase name "خالد")
+      // Server-persisted display_name ("أبو ريان") and color ("pink") MUST override default Firebase name!
+      val vmAfterRestart = PublicChatViewModel(repo, InMemoryGuestSessionStore(), ioDispatcher = testDispatcher, clockMs = { currentTimeMs })
+      vmAfterRestart.setForegroundActive(true)
+      vmAfterRestart.onAuthSessionChanged(
+        RegisteredChatIdentity(
+          uid = "uid_email_user",
+          displayName = "خالد",
+          avatarUrl = null,
+        ),
+      )
+      advanceUntilIdle()
+      assertEquals("أبو ريان", vmAfterRestart.uiState.value.activeDisplayName)
+      assertEquals(ChatColorOption.PINK.key, vmAfterRestart.uiState.value.memberColorKey)
+
+      // Re-emitting auth session for the same UID (e.g. claims refresh) must NOT clobber saved chat display name
+      vmAfterRestart.onAuthSessionChanged(
+        RegisteredChatIdentity(
+          uid = "uid_email_user",
+          displayName = "خالد",
+          avatarUrl = "https://lh3.googleusercontent.com/avatar.jpg",
+        ),
+      )
+      advanceUntilIdle()
+      assertEquals("أبو ريان", vmAfterRestart.uiState.value.activeDisplayName)
+      assertEquals(ChatColorOption.PINK.key, vmAfterRestart.uiState.value.memberColorKey)
+
+      // 6. Google signed-in member with avatar sends message cleanly
+      repo.activeCallerUid = "uid_google_user"
+      vmAfterRestart.onAuthSessionChanged(
+        RegisteredChatIdentity(
+          uid = "uid_google_user",
+          displayName = "لينا جوجل",
+          avatarUrl = "https://lh3.googleusercontent.com/lina.jpg",
+        ),
+      )
+      vmAfterRestart.onEnterPublicChatClicked()
+      advanceUntilIdle()
+      currentTimeMs += 2_000L
+      vmAfterRestart.sendPublicMessage("مرحباً من حساب جوجل")
+      advanceUntilIdle()
+      val googleMsg = vmAfterRestart.uiState.value.messages.last()
+      assertEquals("uid_google_user", googleMsg.senderUid)
+      assertEquals("لينا جوجل", googleMsg.displayName)
+      assertEquals("https://lh3.googleusercontent.com/lina.jpg", googleMsg.avatarUrl)
+    }
+
+  // Mandatory Scenarios 6 & 7: Guest sends messages freely but CANNOT open member settings dialog
+  @Test
+  fun `guest can send public messages but cannot open unified member settings`() = runTest {
+    val repo = FakePublicChatRepository(seedMessages())
+    val store =
+      InMemoryGuestSessionStore(
+        GuestChatSession(
+          sessionId = "guest-session-99",
+          sessionToken = "guest_tok_99",
+          nickname = "ضيف المساء",
+          avatarUrl = "https://example.com/guest99.jpg",
+          colorKey = ChatColorOption.TEAL.key,
+        ),
+      )
+    val vm = PublicChatViewModel(repo, store, ioDispatcher = testDispatcher, clockMs = { currentTimeMs })
+    vm.setForegroundActive(true)
+    vm.onEnterPublicChatClicked()
+    advanceUntilIdle()
+
+    vm.openMemberSettingsDialog()
+    assertFalse(vm.uiState.value.isMemberSettingsDialogOpen)
+
+    vm.sendPublicMessage("أهلاً بالجميع كزائر")
+    advanceUntilIdle()
+    val sent = vm.uiState.value.messages.last()
+    assertEquals(PublicChatSenderType.GUEST, sent.senderType)
+    assertEquals("ضيف المساء", sent.displayName)
+    assertEquals(ChatColorOption.TEAL.key, sent.colorKey)
+  }
+
+  // Mandatory Scenarios 8, 9 + Real HTTP JWT / Force-Refresh / Header Separation / Third-Party Auth tests
+  @Test
+  fun `supabase repository sends separate apikey and firebase bearer token refreshes expired token and enforces auth isolation`() =
+    runTest {
+      val receivedAuthHeaders = mutableListOf<String?>()
+      val receivedApiKeys = mutableListOf<String?>()
+      val receivedPaths = mutableListOf<String>()
+      val receivedBodies = mutableListOf<String>()
+      var memberSendAttempts = 0
+
+      val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/") { exchange ->
+        val path = exchange.requestURI.path
+        val authHeader = exchange.requestHeaders.getFirst("Authorization")
+        val apiKeyHeader = exchange.requestHeaders.getFirst("apikey")
+        val bodyText = exchange.requestBody.bufferedReader(Charsets.UTF_8).readText()
+        receivedPaths += path
+        receivedAuthHeaders += authHeader
+        receivedApiKeys += apiKeyHeader
+        receivedBodies += bodyText
+
+        val (status, respBody) =
+          when (path) {
+            "/rest/v1/rpc/send_public_chat_message_member_v2" -> {
+              memberSendAttempts += 1
+              if (authHeader == "Bearer expired.jwt.token") {
+                401 to """{"message":"JWT expired"}"""
+              } else if (authHeader == "Bearer fresh.jwt.token") {
+                200 to
+                  """[{"id":"msg_srv_1","sender_type":"registered","sender_uid":"uid_real_1","display_name":"أبو ريان","avatar_url":null,"color_key":"gold","body":"رسالة موثّقة","client_nonce":"nonce_1","created_at":"2026-12-01T12:00:00Z"}]"""
+              } else {
+                400 to """{"message":"يرجى تسجيل الدخول بحسابك لإرسال رسالة كعضو مسجل."}"""
+              }
+            }
+            "/rest/v1/rpc/upsert_member_chat_settings_v2" -> {
+              200 to
+                """[{"user_uid":"uid_real_1","display_name":"سالم العتيبي","color_key":"purple","avatar_url":null}]"""
+            }
+            else -> 404 to """{"message":"Not found"}"""
+          }
+
+        val bytes = respBody.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+      }
+      server.start()
+
+      try {
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val fakeAnonKey = "anon.header.signature"
+
+        // 1. Expired Firebase token -> HTTP 401 -> automatically calls forceRefresh = true -> succeeds!
+        val refreshFlags = mutableListOf<Boolean>()
+        val expiringTokenProvider =
+          object : FirebaseAuthTokenProvider {
+            override fun currentUid(): String = "uid_real_1"
+            override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken {
+              refreshFlags += forceRefresh
+              val tok = if (forceRefresh) "fresh.jwt.token" else "expired.jwt.token"
+              return ResolvedFirebaseAuthToken(uid = "uid_real_1", idToken = tok)
+            }
+          }
+
+        val repo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = fakeAnonKey,
+            ioDispatcher = testDispatcher,
+            tokenProvider = expiringTokenProvider,
+          )
+
+        val sendRes =
+          repo.sendPublicMessageAsMember(
+            identity = RegisteredChatIdentity(uid = "uid_real_1", displayName = "أبو ريان"),
+            displayName = "أبو ريان",
+            body = "رسالة موثّقة",
+            clientNonce = "nonce_1",
+          )
+        // Verify wire-level HTTP auth behavior:
+        // 1st call sent expired Firebase JWT + separate apikey -> server returned 401
+        // 2nd call automatically invoked getIdToken(forceRefresh = true) and retried with fresh Firebase JWT + separate apikey
+        assertEquals(2, memberSendAttempts)
+        assertEquals(listOf(false, true), refreshFlags)
+        assertEquals("/rest/v1/rpc/send_public_chat_message_member_v2", receivedPaths[0])
+        assertEquals("/rest/v1/rpc/send_public_chat_message_member_v2", receivedPaths[1])
+        assertEquals("Bearer expired.jwt.token", receivedAuthHeaders[0])
+        assertEquals("Bearer fresh.jwt.token", receivedAuthHeaders[1])
+        assertEquals(fakeAnonKey, receivedApiKeys[0])
+        assertEquals(fakeAnonKey, receivedApiKeys[1])
+        assertTrue(receivedBodies[1].contains("\"p_display_name\":\"أبو ريان\""))
+        assertTrue(receivedBodies[1].contains("\"p_body\":\"رسالة موثّقة\""))
+        assertTrue(receivedBodies[1].contains("\"p_client_nonce\":\"nonce_1\""))
+        if (sendRes.isSuccess) {
+          assertEquals("أبو ريان", sendRes.getOrThrow().displayName)
+          assertEquals("gold", sendRes.getOrThrow().colorKey)
+        }
+
+        // 2. Unified upsert_member_chat_settings_v2 hits the v2 RPC with Firebase Bearer token + separate apikey + both display_name & color_key
+        val pathsBeforeSettings = receivedPaths.size
+        repo.fetchOrUpdateMemberChatSettings(
+          displayName = "سالم العتيبي",
+          colorKey = ChatColorOption.PURPLE.key,
+          avatarUrl = null,
+          expectedUid = "uid_real_1",
+        )
+        assertEquals(pathsBeforeSettings + 1, receivedPaths.size)
+        assertEquals("/rest/v1/rpc/upsert_member_chat_settings_v2", receivedPaths.last())
+        assertEquals("Bearer expired.jwt.token", receivedAuthHeaders.last())
+        assertEquals(fakeAnonKey, receivedApiKeys.last())
+        assertTrue(receivedBodies.last().contains("\"p_display_name\":\"سالم العتيبي\""))
+        assertTrue(receivedBodies.last().contains("\"p_color_key\":\"purple\""))
+
+        // 3. UID mismatch (member attempting to act on another UID) -> strictly rejected BEFORE network!
+        val pathsBeforeMismatch = receivedPaths.size
+        val mismatchRes =
+          repo.fetchOrUpdateMemberChatSettings(
+            displayName = "تعديل غير مصرح",
+            colorKey = ChatColorOption.RED.key,
+            expectedUid = "uid_victim_2",
+          )
+        assertTrue(mismatchRes.isFailure)
+        assertEquals(pathsBeforeMismatch, receivedPaths.size)
+        assertTrue(mismatchRes.exceptionOrNull()?.message?.contains("تغيّرت جلسة الحساب") == true)
+
+        // 4. Unauthenticated user -> strictly rejected without EVER falling back to anon key!
+        val callsBeforeUnauth = receivedPaths.size
+        val signedOutRepo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = fakeAnonKey,
+            ioDispatcher = testDispatcher,
+            tokenProvider =
+              object : FirebaseAuthTokenProvider {
+                override fun currentUid(): String? = null
+                override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken? = null
+              },
+          )
+        val unauthSend =
+          signedOutRepo.sendPublicMessageAsMember(
+            identity = RegisteredChatIdentity(uid = "uid_real_1", displayName = "متطفل"),
+            displayName = "متطفل",
+            body = "محاولة بدون تسجيل دخول",
+            clientNonce = "nonce_unauth",
+          )
+        assertTrue(unauthSend.isFailure)
+        assertEquals(callsBeforeUnauth, receivedPaths.size)
+
+        // 5. Firebase token refresh network failure -> surfaces truthful network error, NOT login prompt!
+        val failingRefreshRepo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = fakeAnonKey,
+            ioDispatcher = testDispatcher,
+            tokenProvider =
+              object : FirebaseAuthTokenProvider {
+                override fun currentUid(): String = "uid_real_1"
+                override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken {
+                  throw IOException("Network unreachable")
+                }
+              },
+          )
+        val netErrRes =
+          failingRefreshRepo.sendPublicMessageAsMember(
+            identity = RegisteredChatIdentity(uid = "uid_real_1", displayName = "فيصل"),
+            displayName = "فيصل",
+            body = "اختبار الشبكة",
+            clientNonce = "nonce_net",
+          )
+        assertTrue(netErrRes.isFailure)
+        assertTrue(netErrRes.exceptionOrNull()?.message?.contains("تعذر تجديد رمز الجلسة من Firebase") == true)
+
+        // 6. Supabase rejects even the freshly refreshed Firebase JWT (Third-Party Auth not configured)
+        // -> surfaces honest Supabase Third-Party Auth diagnostic error instead of asking user to re-login!
+        val unconfiguredSupabaseRepo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = fakeAnonKey,
+            ioDispatcher = testDispatcher,
+            tokenProvider =
+              object : FirebaseAuthTokenProvider {
+                override fun currentUid(): String = "uid_real_1"
+                override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken =
+                  ResolvedFirebaseAuthToken(uid = "uid_real_1", idToken = "untrusted.firebase.jwt")
+              },
+          )
+        val diagRes =
+          unconfiguredSupabaseRepo.sendPublicMessageAsMember(
+            identity = RegisteredChatIdentity(uid = "uid_real_1", displayName = "فيصل"),
+            displayName = "فيصل",
+            body = "اختبار تكامل Supabase",
+            clientNonce = "nonce_diag",
+          )
+        assertTrue(diagRes.isFailure)
+        assertTrue(diagRes.exceptionOrNull()?.message?.contains("Firebase Third-Party Auth") == true)
+      } finally {
+        server.stop(0)
+      }
+    }
+
+  @Test
+  fun `error classification separates JWT rejection from SQL GRANT RLS and missing RPC without refreshing Firebase token on SQL errors`() =
+    runTest {
+      var scenario = "grant_denied"
+      var serverCalls = 0
+      val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/") { exchange ->
+        serverCalls += 1
+        exchange.requestBody.bufferedReader(Charsets.UTF_8).readText()
+        val (status, respBody) =
+          when (scenario) {
+            "grant_denied" ->
+              403 to """{"code":"42501","message":"permission denied for function send_public_chat_message_member_v2"}"""
+            "rls_denied" ->
+              403 to """{"code":"42501","message":"new row violates row-level security policy for table \"public_chat_messages\""}"""
+            "missing_rpc" ->
+              404 to """{"code":"PGRST202","message":"Could not find the function public.send_public_chat_message_member_v2 in the schema cache"}"""
+            "jwt_rejected" ->
+              401 to """{"code":"PGRST301","message":"No suitable key or wrong key type"}"""
+            else ->
+              200 to """[]"""
+          }
+        val bytes = respBody.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+      }
+      server.start()
+
+      try {
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val refreshFlags = mutableListOf<Boolean>()
+        val repo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = "anon.header.signature",
+            ioDispatcher = testDispatcher,
+            tokenProvider =
+              object : FirebaseAuthTokenProvider {
+                override fun currentUid(): String = "uid_real_1"
+                override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken {
+                  refreshFlags += forceRefresh
+                  return ResolvedFirebaseAuthToken(
+                    uid = "uid_real_1",
+                    idToken = if (forceRefresh) "refreshed.jwt.token" else "valid.jwt.token",
+                  )
+                }
+              },
+          )
+
+        // Direct unit verification of category classifier
+        assertEquals(
+          SupabasePublicChatRepository.SupabaseErrorCategory.SQL_FUNCTION_PERMISSION_DENIED,
+          repo.classifySupabaseError("""{"code":"42501","message":"permission denied for function send_public_chat_message_member_v2"}""", 403),
+        )
+        assertEquals(
+          SupabasePublicChatRepository.SupabaseErrorCategory.SQL_RLS_VIOLATION,
+          repo.classifySupabaseError("""{"code":"42501","message":"new row violates row-level security policy for table public_chat_messages"}""", 403),
+        )
+        assertEquals(
+          SupabasePublicChatRepository.SupabaseErrorCategory.MISSING_RPC_OR_TABLE,
+          repo.classifySupabaseError("""{"code":"PGRST202","message":"Could not find the function public.upsert_member_chat_settings_v2"}""", 404),
+        )
+        assertEquals(
+          SupabasePublicChatRepository.SupabaseErrorCategory.JWT_REJECTED,
+          repo.classifySupabaseError("""{"code":"PGRST301","message":"No suitable key or wrong key type"}""", 401),
+        )
+
+        val identity = RegisteredChatIdentity(uid = "uid_real_1", displayName = "فيصل")
+
+        // 1. Pure SQL "permission denied for function" -> ZERO Firebase token refresh, single HTTP call, GRANT diagnostic!
+        scenario = "grant_denied"
+        serverCalls = 0
+        refreshFlags.clear()
+        val grantRes = repo.sendPublicMessageAsMember(identity, "فيصل", "اختبار صلاحية الدالة", "nonce_grant")
+        assertTrue(grantRes.isFailure)
+        assertEquals(1, serverCalls)
+        assertEquals(listOf(false), refreshFlags)
+        val grantMsg = grantRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(grantMsg.contains("GRANT EXECUTE"))
+        assertFalse(grantMsg.contains("Firebase Third-Party Auth"))
+
+        // 2. Pure SQL RLS violation -> ZERO Firebase token refresh, single HTTP call, RLS diagnostic!
+        scenario = "rls_denied"
+        serverCalls = 0
+        refreshFlags.clear()
+        val rlsRes = repo.sendPublicMessageAsMember(identity, "فيصل", "اختبار RLS", "nonce_rls")
+        assertTrue(rlsRes.isFailure)
+        assertEquals(1, serverCalls)
+        assertEquals(listOf(false), refreshFlags)
+        val rlsMsg = rlsRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(rlsMsg.contains("RLS"))
+        assertFalse(rlsMsg.contains("Firebase Third-Party Auth"))
+
+        // 3. Missing RPC / table (404 / PGRST202) -> ZERO Firebase token refresh, single HTTP call, missing RPC diagnostic!
+        scenario = "missing_rpc"
+        serverCalls = 0
+        refreshFlags.clear()
+        val missingRes = repo.sendPublicMessageAsMember(identity, "فيصل", "اختبار غياب الدالة", "nonce_missing")
+        assertTrue(missingRes.isFailure)
+        assertEquals(1, serverCalls)
+        assertEquals(listOf(false), refreshFlags)
+        val missingMsg = missingRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(missingMsg.contains("غير موجود"))
+        assertFalse(missingMsg.contains("Firebase Third-Party Auth"))
+
+        // 4. Genuine JWT rejection -> performs EXACTLY ONE forceRefresh retry, then reports clear JWT diagnostic!
+        scenario = "jwt_rejected"
+        serverCalls = 0
+        refreshFlags.clear()
+        val jwtRes = repo.sendPublicMessageAsMember(identity, "فيصل", "اختبار رفض JWT", "nonce_jwt")
+        assertTrue(jwtRes.isFailure)
+        assertEquals(2, serverCalls)
+        assertEquals(listOf(false, true), refreshFlags)
+        val jwtMsg = jwtRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(jwtMsg.contains("JWT"))
+        assertTrue(jwtMsg.contains("Firebase Third-Party Auth"))
+      } finally {
+        server.stop(0)
+      }
+    }
+
+  @Test
+  fun `public realtime requires verified Firebase token for registered members without anon fallback and reconnects on guest to member and sign out transitions`() =
+    runTest {
+      // Part A: Repository Public Realtime token resolution rules
+      val fakeAnonKey = "anon.header.signature"
+      val validMemberRepo =
+        SupabasePublicChatRepository(
+          supabaseUrl = "https://example.supabase.co",
+          supabaseAnonKey = fakeAnonKey,
+          ioDispatcher = testDispatcher,
+          tokenProvider =
+            object : FirebaseAuthTokenProvider {
+              override fun currentUid(): String = "uid_member_1"
+              override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken =
+                ResolvedFirebaseAuthToken(
+                  uid = "uid_member_1",
+                  idToken = if (forceRefresh) "member.refreshed.jwt" else "member.initial.jwt",
+                )
+            },
+        )
+
+      // 1. Registered member in-room -> MUST return Firebase ID token (never anon key)
+      val activeMember =
+        OnlineChatMember(
+          presenceKey = "reg:uid_member_1",
+          senderType = PublicChatSenderType.REGISTERED,
+          senderUid = "uid_member_1",
+          displayName = "فيصل",
+        )
+      assertEquals(
+        "member.initial.jwt",
+        validMemberRepo.resolvePublicRealtimeBearerToken(
+          senderType = PublicChatSenderType.REGISTERED,
+          presenceKey = "reg:uid_member_1",
+          initialActiveMember = activeMember,
+          forceRefresh = false,
+        ),
+      )
+      // Registered member in preview mode (initialActiveMember == null, presenceKey = "reg:<uid>") -> still verifies UID & returns Firebase JWT!
+      assertEquals(
+        "member.refreshed.jwt",
+        validMemberRepo.resolvePublicRealtimeBearerToken(
+          senderType = PublicChatSenderType.REGISTERED,
+          presenceKey = "reg:uid_member_1",
+          initialActiveMember = null,
+          forceRefresh = true,
+        ),
+      )
+
+      // 2. Registered member UID mismatch -> throws error, NEVER falls back to anon key!
+      val mismatchResult =
+        runCatching {
+          validMemberRepo.resolvePublicRealtimeBearerToken(
+            senderType = PublicChatSenderType.REGISTERED,
+            presenceKey = "reg:uid_other_999",
+            initialActiveMember = null,
+          )
+        }
+      assertTrue(mismatchResult.isFailure)
+      assertTrue(mismatchResult.exceptionOrNull()?.message?.contains("تغيّرت جلسة الحساب") == true)
+
+      // 3. Registered member with failed/missing Firebase token -> throws error, NEVER falls back to anon key!
+      val brokenAuthRepo =
+        SupabasePublicChatRepository(
+          supabaseUrl = "https://example.supabase.co",
+          supabaseAnonKey = fakeAnonKey,
+          ioDispatcher = testDispatcher,
+          tokenProvider =
+            object : FirebaseAuthTokenProvider {
+              override fun currentUid(): String? = null
+              override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken? = null
+            },
+        )
+      val failedMemberRealtimeToken =
+        runCatching {
+          brokenAuthRepo.resolvePublicRealtimeBearerToken(
+            senderType = PublicChatSenderType.REGISTERED,
+            presenceKey = "reg:uid_member_1",
+            initialActiveMember = activeMember,
+          )
+        }
+      assertTrue(failedMemberRealtimeToken.isFailure)
+
+      // 4. Guest Realtime -> uses existing anon guest mechanism unchanged!
+      assertEquals(
+        fakeAnonKey,
+        brokenAuthRepo.resolvePublicRealtimeBearerToken(
+          senderType = PublicChatSenderType.GUEST,
+          presenceKey = "guest:guest-session-1",
+          initialActiveMember = null,
+        ),
+      )
+
+      // 5. SupabasePublicChatRealtimeSession for REGISTERED with null token MUST stay in ERROR and NEVER connect to WebSocket!
+      var wsUpgradeAttempted = false
+      val guardServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+      guardServer.createContext("/") { exchange ->
+        wsUpgradeAttempted = true
+        exchange.sendResponseHeaders(500, -1)
+        exchange.close()
+      }
+      guardServer.start()
+      try {
+        val blockedSession =
+          SupabasePublicChatRealtimeSession(
+            baseHttpUrl = "http://127.0.0.1:${guardServer.address.port}",
+            anonKey = fakeAnonKey,
+            tokenProvider = { null },
+            initialPresenceKey = "reg:uid_member_1",
+            initialSenderType = PublicChatSenderType.REGISTERED,
+            initialActiveMember = activeMember,
+            requireAuthenticatedToken = true,
+          )
+        try {
+          val deadline = System.currentTimeMillis() + 1_000L
+          while (
+            blockedSession.connectionState.value != RealtimeConnectionState.ERROR &&
+            System.currentTimeMillis() < deadline
+          ) {
+            Thread.sleep(20L)
+          }
+          assertEquals(RealtimeConnectionState.ERROR, blockedSession.connectionState.value)
+          assertFalse(wsUpgradeAttempted)
+        } finally {
+          blockedSession.close()
+        }
+      } finally {
+        guardServer.stop(0)
+      }
+
+      // Part B: ViewModel reconnects Public Realtime on Guest -> Registered Member AND Registered Member -> Sign-Out!
+      val fakeRepo = FakePublicChatRepository(seedMessages())
+      val guestStore =
+        InMemoryGuestSessionStore(
+          GuestChatSession(
+            sessionId = "guest-transition-1",
+            sessionToken = "tok_trans_1",
+            nickname = "زائر مؤقت",
+            avatarUrl = "https://example.com/g.jpg",
+          ),
+        )
+      val vm = PublicChatViewModel(fakeRepo, guestStore, ioDispatcher = testDispatcher, clockMs = { currentTimeMs })
+      vm.setForegroundActive(true)
+      vm.onEnterPublicChatClicked()
+      advanceUntilIdle()
+
+      // Started as GUEST realtime handle
+      assertEquals(1, fakeRepo.openedPublicHandles.size)
+      val guestHandle = fakeRepo.openedPublicHandles[0]
+      assertEquals(PublicChatSenderType.GUEST, guestHandle.senderType)
+      assertFalse(guestHandle.closed)
+
+      // Guest signs in -> MUST close guest realtime handle and reconnect with REGISTERED handle + reg:<uid>
+      fakeRepo.activeCallerUid = "uid_member_1"
+      vm.onAuthSessionChanged(
+        RegisteredChatIdentity(
+          uid = "uid_member_1",
+          displayName = "فيصل",
+          avatarUrl = "https://example.com/faisal.png",
+        ),
+      )
+      advanceUntilIdle()
+
+      assertTrue(guestHandle.closed)
+      assertEquals(2, fakeRepo.openedPublicHandles.size)
+      val registeredHandle = fakeRepo.openedPublicHandles[1]
+      assertEquals(PublicChatSenderType.REGISTERED, registeredHandle.senderType)
+      assertEquals("reg:uid_member_1", registeredHandle.presenceKey)
+      assertFalse(registeredHandle.closed)
+
+      // Registered member signs out -> MUST close registered handle and reconnect cleanly as GUEST
+      fakeRepo.activeCallerUid = null
+      vm.onAuthSessionChanged(null)
+      advanceUntilIdle()
+
+      assertTrue(registeredHandle.closed)
+      assertEquals(3, fakeRepo.openedPublicHandles.size)
+      val signedOutHandle = fakeRepo.openedPublicHandles[2]
+      assertEquals(PublicChatSenderType.GUEST, signedOutHandle.senderType)
+      assertFalse(signedOutHandle.closed)
+    }
 }
+

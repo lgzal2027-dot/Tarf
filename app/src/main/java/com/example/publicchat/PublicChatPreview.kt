@@ -156,6 +156,13 @@ internal object PublicChatIcons {
       "M18,7l-1.41,-1.41l-6.34,6.34l1.41,1.41L18,7zM22.24,5.59L11.66,16.17L7.48,12l-1.41,1.41L11.66,19l12,-12L22.24,5.59zM0.41,13.41L6,19l1.41,-1.41L1.83,12L0.41,13.41z",
     )
   }
+
+  val EditIdentity: ImageVector by lazy {
+    vector(
+      "EditIdentity",
+      "M15,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4s-4,1.79 -4,4S12.79,12 15,12zM6,10V7H4v3H1v2h3v3h2v-3h3v-2H6zM15,14c-2.67,0 -8,1.34 -8,4v2h16v-2C23,15.34 17.67,14 15,14z",
+    )
+  }
 }
 
 internal val CHAT_QUICK_EMOJIS =

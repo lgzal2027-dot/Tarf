@@ -58,10 +58,12 @@ interface UserPrivateInboxRealtimeHandle {
 class SupabasePublicChatRealtimeSession(
   private val baseHttpUrl: String,
   private val anonKey: String,
-  private val tokenProvider: suspend () -> String?,
+  private val tokenProvider: suspend (forceRefresh: Boolean) -> String?,
   initialPresenceKey: String,
   initialSenderType: PublicChatSenderType,
   initialActiveMember: OnlineChatMember? = null,
+  private val requireAuthenticatedToken: Boolean =
+    initialSenderType == PublicChatSenderType.REGISTERED,
 ) : PublicChatRealtimeHandle {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -155,8 +157,24 @@ class SupabasePublicChatRealtimeSession(
       if (isReconnect) RealtimeConnectionState.RECONNECTING else RealtimeConnectionState.CONNECTING
 
     scope.launch {
-      val bearer = runCatching { tokenProvider() }.getOrNull()
+      val bearer =
+        runCatching { tokenProvider(isReconnect) }
+          .getOrNull()
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() }
       if (closed.get()) return@launch
+
+      if (requireAuthenticatedToken && bearer.isNullOrBlank()) {
+        // Registered members MUST authenticate with a verified Firebase ID Token —
+        // NEVER open an anonymous WebSocket or silently fall back to Supabase Anon!
+        isJoined = false
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        activeSocket = null
+        _connectionState.value = RealtimeConnectionState.ERROR
+        scheduleReconnect(preserveErrorState = true)
+        return@launch
+      }
 
       val request = Request.Builder().url(wsUrl).build()
       val socket =
@@ -249,6 +267,10 @@ class SupabasePublicChatRealtimeSession(
             }
           } else {
             _connectionState.value = RealtimeConnectionState.ERROR
+            if (requireAuthenticatedToken) {
+              webSocket.close(1000, "auth_rejected")
+              handleSocketDrop(webSocket, preserveErrorState = true)
+            }
           }
         }
       }
@@ -436,7 +458,7 @@ class SupabasePublicChatRealtimeSession(
       }
   }
 
-  private fun handleSocketDrop(socket: WebSocket) {
+  private fun handleSocketDrop(socket: WebSocket, preserveErrorState: Boolean = false) {
     if (closed.get() || activeSocket !== socket) return
     isJoined = false
     heartbeatJob?.cancel()
@@ -448,15 +470,17 @@ class SupabasePublicChatRealtimeSession(
         _onlineCount.value = null
       }
     }
-    scheduleReconnect()
+    scheduleReconnect(preserveErrorState = preserveErrorState)
   }
 
-  private fun scheduleReconnect() {
+  private fun scheduleReconnect(preserveErrorState: Boolean = false) {
     if (closed.get()) return
     reconnectJob?.cancel()
     val attempt = reconnectAttempts.incrementAndGet()
     val backoffMs = (1_500L * (1L shl (attempt - 1).coerceAtMost(4))).coerceAtMost(20_000L)
-    _connectionState.value = RealtimeConnectionState.RECONNECTING
+    if (!preserveErrorState) {
+      _connectionState.value = RealtimeConnectionState.RECONNECTING
+    }
     reconnectJob =
       scope.launch {
         delay(backoffMs)

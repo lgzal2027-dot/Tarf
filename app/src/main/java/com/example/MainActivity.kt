@@ -247,6 +247,7 @@ fun TaarufMainScreen(
     publicChatViewModel,
     authUiState.currentUser?.uid,
     authUiState.currentUser?.displayName,
+    authUiState.currentUser?.email,
     authUiState.currentUser?.isAdmin,
   ) {
     val chatVm = publicChatViewModel ?: return@LaunchedEffect
@@ -254,11 +255,17 @@ fun TaarufMainScreen(
     if (user == null) {
       chatVm.onAuthSessionChanged(null)
     } else {
-      val photoUrl = runCatching { Firebase.auth.currentUser?.photoUrl?.toString() }.getOrNull()
+      val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+      val photoUrl = firebaseUser?.photoUrl?.toString()
+      val fallbackName =
+        user.displayName.trim()
+          .ifBlank { firebaseUser?.displayName?.trim().orEmpty() }
+          .ifBlank { user.email.substringBefore('@').trim() }
+          .ifBlank { "عضو" }
       chatVm.onAuthSessionChanged(
         RegisteredChatIdentity(
           uid = user.uid,
-          displayName = user.displayName,
+          displayName = fallbackName,
           avatarUrl = photoUrl,
           isAdmin = user.isAdmin,
         ),
@@ -725,9 +732,10 @@ fun TaarufMainScreen(
       onRequestPrivateChatWithSelected = publicChatViewModel::requestPrivateChatWithSelectedMember,
       onRespondPrivateRequest = publicChatViewModel::respondToPrivateChatRequest,
       onOpenAuthorizedConversation = publicChatViewModel::openAuthorizedPrivateConversation,
-      onOpenColorPicker = publicChatViewModel::openColorPickerDialog,
-      onDismissColorPicker = publicChatViewModel::dismissColorPickerDialog,
-      onSaveMemberColor = publicChatViewModel::updateMemberChatColor,
+      onOpenMemberSettings = publicChatViewModel::openMemberSettingsDialog,
+      onDismissMemberSettings = publicChatViewModel::dismissMemberSettingsDialog,
+      onClearMemberSettingsError = publicChatViewModel::clearMemberSettingsError,
+      onSaveMemberSettings = publicChatViewModel::saveMemberIdentitySettings,
       onDismissGuestReminder = publicChatViewModel::dismissGuestReminder,
       onDismissIncomingNotification = publicChatViewModel::dismissIncomingNotification,
     )

@@ -43,12 +43,15 @@ interface PublicChatRepository {
   ): Result<GuestChatSession>
 
   suspend fun fetchOrUpdateMemberChatSettings(
+    displayName: String? = null,
     colorKey: String? = null,
     avatarUrl: String? = null,
+    expectedUid: String? = null,
   ): Result<MemberChatSettings> =
     Result.success(
       MemberChatSettings(
-        userUid = "",
+        userUid = expectedUid.orEmpty(),
+        displayName = displayName?.trim()?.takeIf { it.isNotEmpty() },
         colorKey = ChatColorOption.fromKey(colorKey).key,
         avatarUrl = avatarUrl,
       ),
@@ -126,12 +129,49 @@ interface PublicChatRepository {
   ): UserPrivateInboxRealtimeHandle? = null
 }
 
-class SupabasePublicChatRepository(
+internal data class ResolvedFirebaseAuthToken(
+  val uid: String,
+  val idToken: String,
+)
+
+internal interface FirebaseAuthTokenProvider {
+  fun currentUid(): String?
+  suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken?
+}
+
+internal object DefaultFirebaseAuthTokenProvider : FirebaseAuthTokenProvider {
+  override fun currentUid(): String? = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+
+  override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken? {
+    val user = Firebase.auth.currentUser ?: return null
+    val token = user.getIdToken(forceRefresh).await()?.token?.trim().orEmpty()
+    if (token.isEmpty()) {
+      throw IOException("تعذر استلام رمز جلسة Firebase. تحقق من الاتصال وحاول مجدداً.")
+    }
+    return ResolvedFirebaseAuthToken(uid = user.uid, idToken = token)
+  }
+}
+
+class SupabasePublicChatRepository internal constructor(
   private val appContext: Context? = null,
   private val supabaseUrl: String = BuildConfig.SUPABASE_URL,
   private val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val tokenProvider: FirebaseAuthTokenProvider = DefaultFirebaseAuthTokenProvider,
 ) : PublicChatRepository {
+
+  constructor(
+    appContext: Context? = null,
+    supabaseUrl: String = BuildConfig.SUPABASE_URL,
+    supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  ) : this(
+    appContext = appContext,
+    supabaseUrl = supabaseUrl,
+    supabaseAnonKey = supabaseAnonKey,
+    ioDispatcher = ioDispatcher,
+    tokenProvider = DefaultFirebaseAuthTokenProvider,
+  )
 
   private val client: OkHttpClient =
     OkHttpClient.Builder()
@@ -146,9 +186,21 @@ class SupabasePublicChatRepository(
   private val normalizedAnonKey: String
     get() = supabaseAnonKey.trim().trim('"', '\'').trim()
 
+  internal enum class SupabaseErrorCategory {
+    JWT_REJECTED,
+    SQL_FUNCTION_PERMISSION_DENIED,
+    SQL_RLS_VIOLATION,
+    MISSING_RPC_OR_TABLE,
+    RATE_LIMITED,
+    BUSINESS_OR_OTHER,
+  }
+
   private class SupabaseHttpException(
     val httpCode: Int,
     message: String,
+    val rawBody: String = "",
+    val category: SupabaseErrorCategory = SupabaseErrorCategory.BUSINESS_OR_OTHER,
+    val serverCode: String = "",
   ) : IOException(message)
 
   private fun requireBaseHttpUrl(): HttpUrl {
@@ -173,35 +225,73 @@ class SupabasePublicChatRepository(
 
   private suspend fun resolveBearerToken(
     requireAuth: Boolean,
+    expectedUid: String? = null,
     forceRefresh: Boolean = false,
   ): String? {
-    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
-    val firebaseToken =
-      if (user != null) {
-        runSuspendCatching { user.getIdToken(forceRefresh).await()?.token }.getOrNull()
-      } else {
-        null
-      }
-    if (!firebaseToken.isNullOrBlank()) {
-      return firebaseToken
-    }
     if (requireAuth) {
-      throw IllegalStateException("للدردشة الخاصة مع الأعضاء، يرجى تسجيل الدخول أو إنشاء حساب أولاً.")
+      val resolved =
+        try {
+          tokenProvider.getIdToken(forceRefresh)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Throwable) {
+          throw IOException(
+            "تعذر تجديد رمز الجلسة من Firebase. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.",
+            e,
+          )
+        }
+
+      if (resolved == null) {
+        throw IllegalStateException("يرجى تسجيل الدخول بحسابك لإتمام هذه العملية.")
+      }
+      if (!expectedUid.isNullOrBlank() && resolved.uid != expectedUid.trim()) {
+        throw IllegalStateException("تغيّرت جلسة الحساب الحالية، يرجى إعادة فتح الدردشة والمحاولة مجدداً.")
+      }
+      if (resolved.idToken.count { it == '.' } != 2) {
+        throw IOException("رمز الجلسة المستلم من Firebase غير صالح، يرجى المحاولة مجدداً.")
+      }
+      return resolved.idToken
+    }
+
+    val optionalToken =
+      runSuspendCatching { tokenProvider.getIdToken(forceRefresh)?.idToken }.getOrNull()
+    if (!optionalToken.isNullOrBlank()) {
+      return optionalToken
     }
     return anonFallbackBearerToken()
   }
 
   private suspend fun <T> executeAuthenticatedRequest(
-    block: suspend (bearerToken: String?) -> T,
+    expectedUid: String? = null,
+    block: suspend (bearerToken: String) -> T,
   ): T {
-    val initialToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
+    val initialToken =
+      resolveBearerToken(requireAuth = true, expectedUid = expectedUid, forceRefresh = false)
+        ?: throw IllegalStateException("يرجى تسجيل الدخول بحسابك لإتمام هذه العملية.")
     return try {
       block(initialToken)
     } catch (e: SupabaseHttpException) {
-      if (e.httpCode != 401) throw e
-      val refreshedToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
-      if (refreshedToken.isNullOrBlank()) throw e
-      block(refreshedToken)
+      // ONLY refresh Firebase ID Token on genuine JWT rejection — NEVER on SQL GRANT/RLS/missing-RPC errors!
+      val shouldRetryWithRefresh = e.category == SupabaseErrorCategory.JWT_REJECTED
+      if (!shouldRetryWithRefresh) throw e
+      val refreshedToken =
+        resolveBearerToken(requireAuth = true, expectedUid = expectedUid, forceRefresh = true)
+          ?: throw e
+      try {
+        block(refreshedToken)
+      } catch (retryError: SupabaseHttpException) {
+        if (retryError.category == SupabaseErrorCategory.JWT_REJECTED) {
+          throw SupabaseHttpException(
+            httpCode = retryError.httpCode,
+            message =
+              "رفض خادم Supabase رمز جلسة Firebase (خطأ مصادقة JWT) رغم تسجيل دخولك وتجديد الرمز. يرجى التأكد من تفعيل Firebase Third-Party Auth في إعدادات Supabase.",
+            rawBody = retryError.rawBody,
+            category = SupabaseErrorCategory.JWT_REJECTED,
+            serverCode = retryError.serverCode,
+          )
+        }
+        throw retryError
+      }
     }
   }
 
@@ -240,17 +330,41 @@ class SupabasePublicChatRepository(
     client.newCall(request).execute().use { response ->
       val body = response.body?.string().orEmpty()
       if (!response.isSuccessful) {
+        val serverCode = extractRawServerCode(body)
+        val category = classifySupabaseError(body, response.code)
         throw SupabaseHttpException(
           httpCode = response.code,
-          message = extractFriendlyError(body, response.code),
+          message = extractFriendlyError(body, response.code, category),
+          rawBody = body,
+          category = category,
+          serverCode = serverCode,
         )
       }
       return body
     }
   }
 
-  private fun extractFriendlyError(rawBody: String, httpCode: Int): String {
-    val parsed =
+  private fun extractJsonStringFieldFallback(rawBody: String, field: String): String {
+    val regex = Regex(""""$field"\s*:\s*"((?:\\.|[^"\\])*)"""")
+    val rawMatch = regex.find(rawBody)?.groupValues?.getOrNull(1) ?: return ""
+    return rawMatch
+      .replace("\\\"", "\"")
+      .replace("\\\\", "\\")
+      .replace("\\n", " ")
+      .trim()
+  }
+
+  private fun extractRawServerCode(rawBody: String): String {
+    val fromJson =
+      runCatching {
+        JSONObject(rawBody).optCleanString("code")
+      }.getOrNull().orEmpty()
+    if (fromJson.isNotBlank()) return fromJson
+    return extractJsonStringFieldFallback(rawBody, "code")
+  }
+
+  private fun extractRawServerMessage(rawBody: String): String {
+    val fromJson =
       runCatching {
         val obj = JSONObject(rawBody)
         obj.optCleanString("message")
@@ -258,19 +372,124 @@ class SupabasePublicChatRepository(
           .ifBlank { obj.optCleanString("details") }
           .ifBlank { obj.optCleanString("error") }
       }.getOrNull().orEmpty()
+    if (fromJson.isNotBlank()) return fromJson
+    val fromFallback =
+      extractJsonStringFieldFallback(rawBody, "message")
+        .ifBlank { extractJsonStringFieldFallback(rawBody, "error_description") }
+        .ifBlank { extractJsonStringFieldFallback(rawBody, "details") }
+        .ifBlank { extractJsonStringFieldFallback(rawBody, "error") }
+    return fromFallback.ifBlank { rawBody.trim().take(240) }
+  }
 
-    if (parsed.isNotBlank() && parsed.any { it in '\u0600'..'\u06FF' }) {
+  internal fun classifySupabaseError(rawBody: String, httpCode: Int): SupabaseErrorCategory {
+    val parsed = extractRawServerMessage(rawBody)
+    val serverCode = extractRawServerCode(rawBody)
+
+    // 1. Pure PostgreSQL RPC/function/schema GRANT permission denial — NEVER treat as Firebase JWT rejection!
+    if (
+      parsed.contains("permission denied for function", ignoreCase = true) ||
+      parsed.contains("permission denied for routine", ignoreCase = true) ||
+      parsed.contains("permission denied for schema", ignoreCase = true) ||
+      (serverCode.equals("42501", ignoreCase = true) &&
+        (parsed.contains("function", ignoreCase = true) || parsed.contains("routine", ignoreCase = true)))
+    ) {
+      return SupabaseErrorCategory.SQL_FUNCTION_PERMISSION_DENIED
+    }
+
+    // 2. Missing RPC or table in PostgreSQL / PostgREST schema cache
+    if (
+      httpCode == 404 ||
+      serverCode.equals("PGRST202", ignoreCase = true) ||
+      serverCode.equals("PGRST205", ignoreCase = true) ||
+      serverCode.equals("42883", ignoreCase = true) ||
+      serverCode.equals("42P01", ignoreCase = true) ||
+      parsed.contains("Could not find the function", ignoreCase = true) ||
+      parsed.contains("Could not find the table", ignoreCase = true) ||
+      parsed.contains("does not exist", ignoreCase = true)
+    ) {
+      return SupabaseErrorCategory.MISSING_RPC_OR_TABLE
+    }
+
+    // 3. PostgreSQL Row-Level Security (RLS) or table/relation permission violation — NOT a Firebase JWT error
+    if (
+      parsed.contains("row-level security", ignoreCase = true) ||
+      parsed.contains("permission denied for table", ignoreCase = true) ||
+      parsed.contains("permission denied for relation", ignoreCase = true) ||
+      serverCode.equals("42501", ignoreCase = true)
+    ) {
+      return SupabaseErrorCategory.SQL_RLS_VIOLATION
+    }
+
+    // 4. Genuine Firebase/PostgREST JWT verification or missing-sub session rejection
+    if (
+      httpCode == 401 ||
+      serverCode.equals("PGRST301", ignoreCase = true) ||
+      serverCode.equals("PGRST302", ignoreCase = true) ||
+      serverCode.equals("PGRST303", ignoreCase = true) ||
+      parsed.contains("No suitable key", ignoreCase = true) ||
+      parsed.contains("JWSError", ignoreCase = true) ||
+      parsed.contains("JWSInvalidSignature", ignoreCase = true) ||
+      parsed.contains("InvalidJWTToken", ignoreCase = true) ||
+      parsed.contains("bad_jwt", ignoreCase = true) ||
+      parsed.contains("JWT expired", ignoreCase = true) ||
+      parsed.contains("invalid claim", ignoreCase = true) ||
+      parsed.contains("invalid jwt", ignoreCase = true) ||
+      parsed.contains("JWT", ignoreCase = true) ||
+      parsed.contains("يرجى تسجيل الدخول بحسابك", ignoreCase = true)
+    ) {
+      return SupabaseErrorCategory.JWT_REJECTED
+    }
+
+    // 5. Rate limiting
+    if (httpCode == 429) {
+      return SupabaseErrorCategory.RATE_LIMITED
+    }
+
+    // 6. Other HTTP 403 responses without JWT indicators are treated as RLS/authorization errors (no token refresh)
+    if (httpCode == 403) {
+      return SupabaseErrorCategory.SQL_RLS_VIOLATION
+    }
+
+    return SupabaseErrorCategory.BUSINESS_OR_OTHER
+  }
+
+  private fun extractFriendlyError(
+    rawBody: String,
+    httpCode: Int,
+    category: SupabaseErrorCategory = classifySupabaseError(rawBody, httpCode),
+  ): String {
+    val parsed = extractRawServerMessage(rawBody)
+
+    if (
+      category == SupabaseErrorCategory.BUSINESS_OR_OTHER &&
+      parsed.isNotBlank() &&
+      parsed.any { it in '\u0600'..'\u06FF' }
+    ) {
       return parsed
     }
 
-    return when {
-      httpCode == 401 || httpCode == 403 -> "يرجى تسجيل الدخول لإتمام هذه العملية."
-      httpCode == 404 || parsed.contains("does not exist", ignoreCase = true) ||
-        parsed.contains("Could not find", ignoreCase = true) ->
-        "جداول الدردشة العامة غير مهيأة بعد على قاعدة البيانات."
-      httpCode == 429 -> "أرسلت عدة رسائل بسرعة، يرجى الانتظار قليلاً."
-      parsed.isNotBlank() -> "تعذر إتمام الطلب: $parsed"
-      else -> "تعذر الاتصال بخادم الدردشة حالياً (رمز $httpCode)."
+    return when (category) {
+      SupabaseErrorCategory.JWT_REJECTED ->
+        "رفض خادم Supabase رمز جلسة Firebase (خطأ مصادقة JWT - رمز $httpCode)."
+
+      SupabaseErrorCategory.SQL_FUNCTION_PERMISSION_DENIED ->
+        "نقص صلاحية تنفيذ دالة RPC في PostgreSQL (غياب GRANT EXECUTE - permission denied for function). هذا خطأ صلاحيات قاعدة بيانات وليس رفضاً لرمز Firebase JWT؛ يرجى تطبيق ملف الترحيل."
+
+      SupabaseErrorCategory.SQL_RLS_VIOLATION ->
+        "منعت سياسة الأمان في قاعدة البيانات (RLS) تنفيذ هذه العملية (رمز $httpCode). هذا خطأ صلاحيات جدول/RLS وليس انتهاءً لرمز Firebase JWT."
+
+      SupabaseErrorCategory.MISSING_RPC_OR_TABLE ->
+        "دالة RPC أو جدول الدردشة غير موجود في قاعدة بيانات Supabase (رمز $httpCode). يرجى تطبيق ملفات الترحيل (Migrations) المطلوبة."
+
+      SupabaseErrorCategory.RATE_LIMITED ->
+        "أرسلت عدة رسائل بسرعة، يرجى الانتظار قليلاً."
+
+      SupabaseErrorCategory.BUSINESS_OR_OTHER ->
+        if (parsed.isNotBlank()) {
+          "تعذر إتمام الطلب: $parsed"
+        } else {
+          "تعذر الاتصال بخادم الدردشة حالياً (رمز $httpCode)."
+        }
     }
   }
 
@@ -410,37 +629,74 @@ class SupabasePublicChatRepository(
     }
 
   override suspend fun fetchOrUpdateMemberChatSettings(
+    displayName: String?,
     colorKey: String?,
     avatarUrl: String?,
+    expectedUid: String?,
   ): Result<MemberChatSettings> =
     withContext(ioDispatcher) {
       runSuspendCatching {
         val baseUrl = requireBaseHttpUrl()
-        val url =
+        val cleanDisplayName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+        val v2Url =
           baseUrl
             .newBuilder()
-            .addPathSegments("rest/v1/rpc/get_or_upsert_member_chat_settings")
+            .addPathSegments("rest/v1/rpc/upsert_member_chat_settings_v2")
             .build()
 
-        val payloadStr =
-          JSONObject().apply {
-            if (!colorKey.isNullOrBlank()) {
-              put("p_color_key", ChatColorOption.fromKey(colorKey).key)
-            } else {
-              put("p_color_key", JSONObject.NULL)
-            }
-            put("p_avatar_url", PublicChatValidators.sanitizeAvatarUrl(avatarUrl) ?: JSONObject.NULL)
-          }.toString()
+        val v2PayloadStr =
+          encodeJsonObject(
+            linkedMapOf(
+              "p_display_name" to cleanDisplayName,
+              "p_color_key" to colorKey?.takeIf { it.isNotBlank() }?.let { ChatColorOption.fromKey(it).key },
+              "p_avatar_url" to PublicChatValidators.sanitizeAvatarUrl(avatarUrl),
+            ),
+          )
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
-            val request =
-              Request.Builder()
-                .url(url)
-                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                .applySupabaseHeaders(token)
+          try {
+            executeAuthenticatedRequest(expectedUid = expectedUid) { token ->
+              val request =
+                Request.Builder()
+                  .url(v2Url)
+                  .post(v2PayloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                  .applySupabaseHeaders(token)
+                  .build()
+              executeRequest(request)
+            }
+          } catch (e: SupabaseHttpException) {
+            val isMissingV2Rpc =
+              e.httpCode == 404 ||
+                e.rawBody.contains("upsert_member_chat_settings_v2", ignoreCase = true)
+            if (!isMissingV2Rpc) throw e
+            if (cleanDisplayName != null) {
+              throw IOException(
+                "يرجى تطبيق ملف ترحيل Supabase الأحدث (v3) لحفظ الاسم المعروض واللون معاً.",
+                e,
+              )
+            }
+            // Fallback for read-only load before v3 migration is applied
+            val legacyUrl =
+              baseUrl
+                .newBuilder()
+                .addPathSegments("rest/v1/rpc/get_or_upsert_member_chat_settings")
                 .build()
-            executeRequest(request)
+            val legacyPayloadStr =
+              encodeJsonObject(
+                linkedMapOf(
+                  "p_color_key" to colorKey?.takeIf { it.isNotBlank() }?.let { ChatColorOption.fromKey(it).key },
+                  "p_avatar_url" to PublicChatValidators.sanitizeAvatarUrl(avatarUrl),
+                ),
+              )
+            executeAuthenticatedRequest(expectedUid = expectedUid) { token ->
+              val request =
+                Request.Builder()
+                  .url(legacyUrl)
+                  .post(legacyPayloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                  .applySupabaseHeaders(token)
+                  .build()
+              executeRequest(request)
+            }
           }
 
         val obj =
@@ -452,6 +708,7 @@ class SupabasePublicChatRepository(
 
         MemberChatSettings(
           userUid = obj.optCleanString("user_uid"),
+          displayName = obj.optCleanString("display_name").takeIf { it.isNotBlank() },
           colorKey = ChatColorOption.fromKey(obj.optCleanString("color_key")).key,
           avatarUrl = PublicChatValidators.sanitizeAvatarUrl(obj.optCleanString("avatar_url")),
         )
@@ -514,15 +771,17 @@ class SupabasePublicChatRepository(
             .build()
 
         val payloadStr =
-          JSONObject().apply {
-            put("p_display_name", displayName.trim())
-            put("p_avatar_url", PublicChatValidators.sanitizeAvatarUrl(identity.avatarUrl) ?: JSONObject.NULL)
-            put("p_body", cleanBody)
-            put("p_client_nonce", clientNonce)
-          }.toString()
+          encodeJsonObject(
+            linkedMapOf(
+              "p_display_name" to displayName.trim(),
+              "p_avatar_url" to PublicChatValidators.sanitizeAvatarUrl(identity.avatarUrl),
+              "p_body" to cleanBody,
+              "p_client_nonce" to clientNonce,
+            ),
+          )
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = identity.uid) { token ->
             val request =
               Request.Builder()
                 .url(url)
@@ -564,7 +823,7 @@ class SupabasePublicChatRepository(
           }.toString()
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = currentIdentity.uid) { token ->
             val request =
               Request.Builder()
                 .url(url)
@@ -612,7 +871,7 @@ class SupabasePublicChatRepository(
           }.toString()
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = currentIdentity.uid) { token ->
             val request =
               Request.Builder()
                 .url(url)
@@ -697,7 +956,7 @@ class SupabasePublicChatRepository(
             .build()
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = cleanUid) { token ->
             val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
             executeRequest(request)
           }
@@ -727,7 +986,7 @@ class SupabasePublicChatRepository(
             .build()
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = cleanUid) { token ->
             val request =
               Request.Builder()
                 .url(url)
@@ -809,7 +1068,7 @@ class SupabasePublicChatRepository(
 
         val url = builder.build()
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = currentUid) { token ->
             val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
             executeRequest(request)
           }
@@ -854,7 +1113,7 @@ class SupabasePublicChatRepository(
           }.toString()
 
         val responseBody =
-          executeAuthenticatedRequest { token ->
+          executeAuthenticatedRequest(expectedUid = currentUid) { token ->
             val request =
               Request.Builder()
                 .url(url)
@@ -876,19 +1135,54 @@ class SupabasePublicChatRepository(
       }
     }
 
+  internal suspend fun resolvePublicRealtimeBearerToken(
+    senderType: PublicChatSenderType,
+    presenceKey: String,
+    initialActiveMember: OnlineChatMember?,
+    forceRefresh: Boolean = false,
+  ): String? {
+    if (senderType == PublicChatSenderType.REGISTERED) {
+      val trimmedKey = presenceKey.trim()
+      val expectedUid =
+        initialActiveMember?.senderUid?.trim()?.takeIf { it.isNotEmpty() }
+          ?: trimmedKey.removePrefix("reg:").takeIf { trimmedKey.startsWith("reg:") && it.isNotBlank() }
+      if (expectedUid.isNullOrBlank()) {
+        throw IllegalStateException("تعذر التحقق من معرّف العضو المسجل لاتصال الدردشة الحية.")
+      }
+      // Registered member Realtime MUST use a verified Firebase ID Token matching expectedUid —
+      // NEVER silently fall back to Supabase Anon!
+      return resolveBearerToken(
+        requireAuth = true,
+        expectedUid = expectedUid,
+        forceRefresh = forceRefresh,
+      )
+    }
+    // Guest / unauthenticated preview viewer: preserve existing guest anon Realtime flow unchanged.
+    return anonFallbackBearerToken()
+  }
+
   override fun openPublicRealtime(
     presenceKey: String,
     senderType: PublicChatSenderType,
     initialActiveMember: OnlineChatMember?,
   ): PublicChatRealtimeHandle? {
     if (buildRealtimeWebSocketUrl(normalizedBaseUrl, normalizedAnonKey) == null) return null
+    val requireAuthenticatedToken = senderType == PublicChatSenderType.REGISTERED
     return SupabasePublicChatRealtimeSession(
       baseHttpUrl = normalizedBaseUrl,
       anonKey = normalizedAnonKey,
-      tokenProvider = { resolveBearerToken(requireAuth = false, forceRefresh = false) },
+      tokenProvider = { forceRefresh ->
+        resolvePublicRealtimeBearerToken(
+          senderType = senderType,
+          presenceKey = presenceKey,
+          initialActiveMember = initialActiveMember,
+          forceRefresh = forceRefresh,
+        )
+      },
       initialPresenceKey = presenceKey,
       initialSenderType = senderType,
       initialActiveMember = initialActiveMember,
+      requireAuthenticatedToken = requireAuthenticatedToken,
     )
   }
 
@@ -902,7 +1196,9 @@ class SupabasePublicChatRepository(
       anonKey = normalizedAnonKey,
       conversationId = conversationId,
       currentUid = currentUid,
-      tokenProvider = { resolveBearerToken(requireAuth = true, forceRefresh = false) },
+      tokenProvider = {
+        resolveBearerToken(requireAuth = true, expectedUid = currentUid, forceRefresh = false)
+      },
     )
   }
 
@@ -914,7 +1210,9 @@ class SupabasePublicChatRepository(
       baseHttpUrl = normalizedBaseUrl,
       anonKey = normalizedAnonKey,
       currentUid = currentUid,
-      tokenProvider = { resolveBearerToken(requireAuth = true, forceRefresh = false) },
+      tokenProvider = {
+        resolveBearerToken(requireAuth = true, expectedUid = currentUid, forceRefresh = false)
+      },
     )
   }
 
@@ -979,6 +1277,48 @@ class SupabasePublicChatRepository(
       throw e
     } catch (e: Throwable) {
       Result.failure(e)
+    }
+
+  private fun encodeJsonObject(fields: Map<String, String?>): String =
+    buildString {
+      append('{')
+      var first = true
+      for ((key, value) in fields) {
+        if (!first) append(',')
+        first = false
+        append('"')
+        append(escapeJsonString(key))
+        append("\":")
+        if (value == null) {
+          append("null")
+        } else {
+          append('"')
+          append(escapeJsonString(value))
+          append('"')
+        }
+      }
+      append('}')
+    }
+
+  private fun escapeJsonString(raw: String): String =
+    buildString(raw.length + 8) {
+      for (ch in raw) {
+        when (ch) {
+          '\\' -> append("\\\\")
+          '"' -> append("\\\"")
+          '\b' -> append("\\b")
+          '\u000C' -> append("\\f")
+          '\n' -> append("\\n")
+          '\r' -> append("\\r")
+          '\t' -> append("\\t")
+          else ->
+            if (ch.code < 0x20) {
+              append("\\u%04x".format(ch.code))
+            } else {
+              append(ch)
+            }
+        }
+      }
     }
 
   companion object {

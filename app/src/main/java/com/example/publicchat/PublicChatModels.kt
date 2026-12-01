@@ -157,6 +157,7 @@ data class GuestChatSession(
 
 data class MemberChatSettings(
   val userUid: String,
+  val displayName: String? = null,
   val colorKey: String = ChatColorOption.Default.key,
   val avatarUrl: String? = null,
 )

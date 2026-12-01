@@ -5,10 +5,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.publicchat.ChatColorOption
 import com.example.publicchat.ChatGuestSessionManager
@@ -223,7 +226,7 @@ class PublicChatRobolectricTest {
     composeTestRule.onNodeWithTag("private_inbox_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("private_inbox_badge").assertIsDisplayed()
     composeTestRule.onNodeWithText("3").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("member_color_settings_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("member_identity_settings_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("live_chat_notification_banner").assertIsDisplayed()
 
     // Emoji picker opens cleanly
@@ -336,5 +339,93 @@ class PublicChatRobolectricTest {
     composeTestRule.onNodeWithTag("private_chat_emoji_button").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("chat_emoji_picker_bar").assertIsDisplayed()
+  }
+
+  @Test
+  fun `unified member identity dialog edits name and color together with live preview and is hidden from guests`() {
+    var savedName: String? = null
+    var savedColor: ChatColorOption? = null
+    var uiState by mutableStateOf(
+      PublicChatUiState(
+        isInitialLoading = false,
+        isPublicChatOpen = true,
+        connectionState = RealtimeConnectionState.CONNECTED,
+        registeredIdentity =
+          RegisteredChatIdentity(
+            uid = "uid_faisal",
+            displayName = "فيصل",
+            colorKey = ChatColorOption.CYAN.key,
+          ),
+        memberColorKey = ChatColorOption.CYAN.key,
+        activeDisplayName = "فيصل",
+      ),
+    )
+
+    composeTestRule.setContent {
+      TaarufTheme {
+        PublicChatFullScreenOverlay(
+          uiState = uiState,
+          onSendPublicMessage = { _, _ -> },
+          onLoadOlderPublic = {},
+          onRetryPublic = {},
+          onParticipantClick = {},
+          onClearPublicBanner = {},
+          onClosePublicChat = {},
+          onSendPrivateMessage = { _, _ -> },
+          onLoadOlderPrivate = {},
+          onClearPrivateError = {},
+          onClosePrivateChat = {},
+          onOpenMemberSettings = { uiState = uiState.copy(isMemberSettingsDialogOpen = true) },
+          onDismissMemberSettings = { uiState = uiState.copy(isMemberSettingsDialogOpen = false) },
+          onClearMemberSettingsError = { uiState = uiState.copy(memberSettingsError = null) },
+          onSaveMemberSettings = { name, color ->
+            savedName = name
+            savedColor = color
+            uiState =
+              uiState.copy(
+                activeDisplayName = name,
+                memberColorKey = color.key,
+                isMemberSettingsDialogOpen = false,
+              )
+          },
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+
+    // Single header button for registered member opens unified Name + Color dialog
+    composeTestRule.onNodeWithTag("member_identity_settings_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("member_identity_settings_dialog").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("member_settings_name_input").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("member_settings_live_preview").assertIsDisplayed()
+
+    // Typing a new name and picking GOLD updates live preview immediately before saving
+    composeTestRule.onNodeWithTag("member_settings_name_input").performTextClearance()
+    composeTestRule.onNodeWithTag("member_settings_name_input").performTextInput("فارس الرياض")
+    composeTestRule.onNodeWithTag("chat_color_option_gold").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("member_settings_preview_name").assertTextContains("فارس الرياض")
+    composeTestRule.onNodeWithTag("member_settings_selected_color_label").assertTextContains("ذهبي")
+
+    // Single save button labeled "حفظ التعديلات" saves both together
+    composeTestRule.onNodeWithText("حفظ التعديلات").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("save_member_settings_button").performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals("فارس الرياض", savedName)
+    assertEquals(ChatColorOption.GOLD, savedColor)
+    composeTestRule.onNodeWithTag("member_identity_settings_dialog").assertDoesNotExist()
+
+    // Switch to guest state -> unified member identity button MUST NOT appear for guests
+    uiState =
+      uiState.copy(
+        registeredIdentity = null,
+        activeDisplayName = "زائر سريع",
+      )
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("member_identity_settings_button").assertDoesNotExist()
   }
 }

@@ -27,10 +27,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -111,16 +113,17 @@ fun PublicChatFullScreenOverlay(
   onRequestPrivateChatWithSelected: () -> Unit = {},
   onRespondPrivateRequest: (PrivateChatRequest, Boolean) -> Unit = { _, _ -> },
   onOpenAuthorizedConversation: (PrivateMemberConversation) -> Unit = {},
-  onOpenColorPicker: () -> Unit = {},
-  onDismissColorPicker: () -> Unit = {},
-  onSaveMemberColor: (ChatColorOption) -> Unit = {},
+  onOpenMemberSettings: () -> Unit = {},
+  onDismissMemberSettings: () -> Unit = {},
+  onClearMemberSettingsError: () -> Unit = {},
+  onSaveMemberSettings: (String, ChatColorOption) -> Unit = { _, _ -> },
   onDismissGuestReminder: () -> Unit = {},
   onDismissIncomingNotification: () -> Unit = {},
 ) {
   Dialog(
     onDismissRequest = {
       when {
-        uiState.isColorPickerDialogOpen -> onDismissColorPicker()
+        uiState.isMemberSettingsDialogOpen -> onDismissMemberSettings()
         uiState.selectedMemberForAction != null -> onDismissMemberAction()
         uiState.isOnlineMembersSheetOpen -> onCloseOnlineMembers()
         uiState.isPrivateInboxOpen -> onClosePrivateInbox()
@@ -152,7 +155,7 @@ fun PublicChatFullScreenOverlay(
           onClose = onClosePublicChat,
           onOpenOnlineMembers = onOpenOnlineMembers,
           onOpenPrivateInbox = onOpenPrivateInbox,
-          onOpenColorPicker = onOpenColorPicker,
+          onOpenMemberSettings = onOpenMemberSettings,
           onDismissGuestReminder = onDismissGuestReminder,
           onDismissIncomingNotification = onDismissIncomingNotification,
           onRespondPrivateRequest = onRespondPrivateRequest,
@@ -200,14 +203,17 @@ fun PublicChatFullScreenOverlay(
           )
         }
 
-        if (uiState.isColorPickerDialogOpen && uiState.isRegisteredUser) {
-          MemberColorPickerDialog(
-            displayName = uiState.activeDisplayName.ifBlank { uiState.registeredIdentity?.displayName.orEmpty() },
+        if (uiState.isMemberSettingsDialogOpen && uiState.isRegisteredUser) {
+          MemberIdentitySettingsDialog(
+            initialDisplayName =
+              uiState.activeDisplayName.ifBlank { uiState.registeredIdentity?.displayName.orEmpty() },
             avatarUrl = uiState.registeredIdentity?.avatarUrl,
             initialColorKey = uiState.memberColorKey,
-            isSaving = uiState.isSavingColor,
-            onSave = onSaveMemberColor,
-            onDismiss = onDismissColorPicker,
+            errorMessage = uiState.memberSettingsError,
+            isSaving = uiState.isSavingMemberSettings,
+            onClearError = onClearMemberSettingsError,
+            onSave = onSaveMemberSettings,
+            onDismiss = onDismissMemberSettings,
           )
         }
 
@@ -244,7 +250,7 @@ private fun PublicChatScreenContent(
   onClose: () -> Unit,
   onOpenOnlineMembers: () -> Unit,
   onOpenPrivateInbox: () -> Unit,
-  onOpenColorPicker: () -> Unit,
+  onOpenMemberSettings: () -> Unit,
   onDismissGuestReminder: () -> Unit,
   onDismissIncomingNotification: () -> Unit,
   onRespondPrivateRequest: (PrivateChatRequest, Boolean) -> Unit,
@@ -256,7 +262,7 @@ private fun PublicChatScreenContent(
         !uiState.isOnlineMembersSheetOpen &&
         !uiState.isPrivateInboxOpen &&
         uiState.selectedMemberForAction == null &&
-        !uiState.isColorPickerDialogOpen,
+        !uiState.isMemberSettingsDialogOpen,
     onBack = onClose,
   )
 
@@ -409,7 +415,7 @@ private fun PublicChatScreenContent(
           }
         }
 
-        // Right/End Action Cluster: Color button (registered) + Online Members button + Private Inbox button
+        // Right/End Action Cluster: Unified Name+Color Settings (registered) + Online Members + Private Inbox
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -418,19 +424,19 @@ private fun PublicChatScreenContent(
             Box(
               modifier =
                 Modifier
-                  .size(34.dp)
+                  .size(38.dp)
                   .clip(CircleShape)
                   .background(activeColor.copy(alpha = 0.16f))
-                  .border(1.dp, activeColor.copy(alpha = 0.6f), CircleShape)
-                  .clickable(role = Role.Button, onClick = onOpenColorPicker)
-                  .testTag("member_color_settings_button"),
+                  .border(1.dp, activeColor.copy(alpha = 0.65f), CircleShape)
+                  .clickable(role = Role.Button, onClick = onOpenMemberSettings)
+                  .testTag("member_identity_settings_button"),
               contentAlignment = Alignment.Center,
             ) {
               Icon(
-                imageVector = PublicChatIcons.Palette,
-                contentDescription = "تغيير لون الاسم والرسائل",
+                imageVector = PublicChatIcons.EditIdentity,
+                contentDescription = "تعديل الاسم واللون",
                 tint = activeColor,
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier.size(19.dp),
               )
             }
           }
@@ -1975,29 +1981,35 @@ private fun InboxTabButton(
 }
 
 /**
- * Registered Member Color Settings Dialog with live preview & persistent save.
+ * Unified Registered Member Identity Settings Dialog:
+ * edits chat display name + curated 10-color palette with real-time live preview
+ * and saves both atomically to Supabase (without touching Firebase Auth credentials).
  */
 @Composable
-private fun MemberColorPickerDialog(
-  displayName: String,
+internal fun MemberIdentitySettingsDialog(
+  initialDisplayName: String,
   avatarUrl: String?,
   initialColorKey: String,
+  errorMessage: String?,
   isSaving: Boolean,
-  onSave: (ChatColorOption) -> Unit,
+  onClearError: () -> Unit,
+  onSave: (String, ChatColorOption) -> Unit,
   onDismiss: () -> Unit,
 ) {
   BackHandler(enabled = !isSaving, onBack = onDismiss)
+  var nameInput by remember(initialDisplayName) { mutableStateOf(initialDisplayName) }
   var selectedOption by remember(initialColorKey) { mutableStateOf(ChatColorOption.fromKey(initialColorKey)) }
   val previewColor = Color(selectedOption.argbHex)
+  val livePreviewName = nameInput.trim().ifBlank { "عضو" }
 
   Box(
     modifier =
       Modifier
         .fillMaxSize()
-        .background(Color.Black.copy(alpha = 0.65f))
+        .background(Color.Black.copy(alpha = 0.68f))
         .clickable(enabled = !isSaving, onClick = onDismiss)
-        .padding(horizontal = 20.dp)
-        .testTag("member_color_picker_dialog"),
+        .padding(horizontal = 20.dp, vertical = 24.dp)
+        .testTag("member_identity_settings_dialog"),
     contentAlignment = Alignment.Center,
   ) {
     Surface(
@@ -2011,7 +2023,11 @@ private fun MemberColorPickerDialog(
       shape = RoundedCornerShape(24.dp),
     ) {
       Column(
-        modifier = Modifier.fillMaxWidth().padding(20.dp),
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         Row(
@@ -2019,64 +2035,187 @@ private fun MemberColorPickerDialog(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Text(
-            text = "لون اسمك ورسائلك",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-            color = Color.White,
-          )
-          IconButton(onClick = onDismiss, enabled = !isSaving, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White.copy(alpha = 0.75f))
-          }
-        }
-
-        ChatColorPaletteRow(
-          selectedKey = selectedOption.key,
-          onSelect = { selectedOption = it },
-          enabled = !isSaving,
-        )
-
-        Row(
-          modifier =
-            Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(14.dp))
-              .background(Color.Black.copy(alpha = 0.30f))
-              .border(1.dp, previewColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-              .padding(12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          ChatAvatarCircle(
-            displayName = displayName.ifBlank { "عضو" },
-            avatarUrl = avatarUrl,
-            isRegistered = true,
-            size = 38.dp,
-            accentColor = previewColor,
-          )
           Column(modifier = Modifier.weight(1f)) {
             Text(
-              text = displayName.ifBlank { "عضو" },
-              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-              color = previewColor,
+              text = "تعديل الاسم واللون",
+              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+              color = Color.White,
             )
             Text(
-              text = "سيظهر اسمك وجميع رسائلك الجديدة بهذا اللون.",
-              style = MaterialTheme.typography.bodySmall,
-              color = previewColor.copy(alpha = 0.94f),
+              text = "يُحفظ لحسابك في الدردشة العامة فقط",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White.copy(alpha = 0.62f),
+            )
+          }
+          IconButton(
+            onClick = onDismiss,
+            enabled = !isSaving,
+            modifier = Modifier.size(36.dp).testTag("close_member_settings_button"),
+          ) {
+            Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White.copy(alpha = 0.78f))
+          }
+        }
+
+        // Display name input field
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "الاسم المعروض في الدردشة",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = Color.White.copy(alpha = 0.88f),
+            )
+            Text(
+              text = "${nameInput.trim().length}/${PublicChatValidators.MAX_NICKNAME_LENGTH}",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White.copy(alpha = 0.55f),
+            )
+          }
+
+          OutlinedTextField(
+            value = nameInput,
+            onValueChange = { next ->
+              if (next.length <= PublicChatValidators.MAX_NICKNAME_LENGTH) {
+                nameInput = next
+                if (errorMessage != null) onClearError()
+              }
+            },
+            enabled = !isSaving,
+            singleLine = true,
+            isError = !errorMessage.isNullOrBlank(),
+            placeholder = {
+              Text(
+                text = "اكتب الاسم المعروض...",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.42f),
+              )
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onSave(nameInput, selectedOption) }),
+            colors =
+              OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                focusedBorderColor = previewColor,
+                unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
+                errorBorderColor = LiveRed,
+                focusedContainerColor = Color.White.copy(alpha = 0.05f),
+                unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
+                cursorColor = previewColor,
+              ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().testTag("member_settings_name_input"),
+          )
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(LiveRed.copy(alpha = 0.16f))
+                .border(1.dp, LiveRed.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+                .testTag("member_settings_error"),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = errorMessage,
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+              color = Color(0xFFFECACA),
             )
           }
         }
 
+        // Color palette selector
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "لون الاسم والرسائل",
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = Color.White.copy(alpha = 0.88f),
+            )
+            Text(
+              text = selectedOption.labelAr,
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+              color = previewColor,
+              modifier = Modifier.testTag("member_settings_selected_color_label"),
+            )
+          }
+
+          ChatColorPaletteRow(
+            selectedKey = selectedOption.key,
+            onSelect = {
+              selectedOption = it
+              if (errorMessage != null) onClearError()
+            },
+            enabled = !isSaving,
+          )
+        }
+
+        // Real-time live preview
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "معاينة مباشرة",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color.White.copy(alpha = 0.65f),
+          )
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black.copy(alpha = 0.34f))
+                .border(1.dp, previewColor.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                .padding(12.dp)
+                .testTag("member_settings_live_preview"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            ChatAvatarCircle(
+              displayName = livePreviewName,
+              avatarUrl = avatarUrl,
+              isRegistered = true,
+              size = 40.dp,
+              accentColor = previewColor,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text = livePreviewName,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                color = previewColor,
+                modifier = Modifier.testTag("member_settings_preview_name"),
+              )
+              Text(
+                text = "سيظهر اسمك وجميع رسائلك الجديدة بهذا الشكل.",
+                style = MaterialTheme.typography.bodySmall,
+                color = previewColor.copy(alpha = 0.94f),
+              )
+            }
+          }
+        }
+
+        // Single Save Button
         Row(
           modifier =
             Modifier
               .fillMaxWidth()
-              .defaultMinSize(minHeight = 46.dp)
+              .defaultMinSize(minHeight = 48.dp)
               .clip(CircleShape)
               .background(Brush.horizontalGradient(listOf(Color(0xFF7C3AED), PromoPurpleGlow, VibrantPink)))
-              .clickable(enabled = !isSaving, role = Role.Button) { onSave(selectedOption) }
-              .padding(vertical = 11.dp)
-              .testTag("save_member_color_button"),
+              .clickable(enabled = !isSaving, role = Role.Button) { onSave(nameInput, selectedOption) }
+              .padding(vertical = 12.dp)
+              .testTag("save_member_settings_button"),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.Center,
         ) {
@@ -2085,7 +2224,7 @@ private fun MemberColorPickerDialog(
             Spacer(modifier = Modifier.width(8.dp))
           }
           Text(
-            text = if (isSaving) "جارٍ الحفظ..." else "حفظ اللون لحسابي",
+            text = if (isSaving) "جارٍ الحفظ..." else "حفظ التعديلات",
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
             color = Color.White,
           )
