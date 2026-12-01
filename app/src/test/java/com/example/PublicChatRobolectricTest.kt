@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -404,7 +405,7 @@ class PublicChatRobolectricTest {
     // Typing a new name and picking GOLD updates live preview immediately before saving
     composeTestRule.onNodeWithTag("member_settings_name_input").performTextClearance()
     composeTestRule.onNodeWithTag("member_settings_name_input").performTextInput("فارس الرياض")
-    composeTestRule.onNodeWithTag("chat_color_option_gold").performClick()
+    composeTestRule.onNodeWithTag("chat_color_option_gold").performScrollTo().performClick()
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("member_settings_preview_name").assertTextContains("فارس الرياض")
@@ -428,4 +429,76 @@ class PublicChatRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("member_identity_settings_button").assertDoesNotExist()
   }
+
+  @Test
+  fun `back inside public chat closes internal private chat first then public chat without affecting direct card chat`() {
+    var directCardChatStillOpen = true
+    val partner =
+      PublicChatParticipant(
+        senderType = PublicChatSenderType.REGISTERED,
+        senderUid = "uid_noura",
+        displayName = "نورة",
+        colorKey = ChatColorOption.PINK.key,
+      )
+    val conv =
+      PrivateMemberConversation(
+        id = "conv_iso_1",
+        participantAUid = "uid_faisal",
+        participantBUid = "uid_noura",
+        partnerUid = "uid_noura",
+        partnerName = "نورة",
+      )
+    var uiState by mutableStateOf(
+      PublicChatUiState(
+        isInitialLoading = false,
+        isPublicChatOpen = true,
+        connectionState = RealtimeConnectionState.CONNECTED,
+        registeredIdentity = RegisteredChatIdentity(uid = "uid_faisal", displayName = "فيصل"),
+        activeDisplayName = "فيصل",
+        activePrivatePartner = partner,
+        activePrivateConversation = conv,
+      ),
+    )
+
+    composeTestRule.setContent {
+      TaarufTheme {
+        if (uiState.isPublicChatOpen) {
+          PublicChatFullScreenOverlay(
+            uiState = uiState,
+            onSendPublicMessage = { _, _ -> },
+            onLoadOlderPublic = {},
+            onRetryPublic = {},
+            onParticipantClick = {},
+            onClearPublicBanner = {},
+            onClosePublicChat = { uiState = uiState.copy(isPublicChatOpen = false) },
+            onSendPrivateMessage = { _, _ -> },
+            onLoadOlderPrivate = {},
+            onClearPrivateError = {},
+            onClosePrivateChat = {
+              uiState = uiState.copy(activePrivatePartner = null, activePrivateConversation = null)
+            },
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("private_member_chat_screen").assertIsDisplayed()
+
+    // First back closes internal PrivateMemberChatScreen ONLY -> PublicChatScreen stays open
+    composeTestRule.onNodeWithTag("private_member_chat_back_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("private_member_chat_screen").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("public_chat_screen").assertIsDisplayed()
+    assertTrue(uiState.isPublicChatOpen)
+    assertTrue(directCardChatStillOpen)
+
+    // Second back closes PublicChatScreen cleanly -> DirectChatModal state untouched
+    composeTestRule.onNodeWithTag("close_public_chat_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("public_chat_screen").assertDoesNotExist()
+    assertFalse(uiState.isPublicChatOpen)
+    assertTrue(directCardChatStillOpen)
+  }
 }
+

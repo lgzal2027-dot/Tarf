@@ -1795,5 +1795,84 @@ class PublicChatUnitTest {
       assertEquals(PublicChatSenderType.GUEST, signedOutHandle.senderType)
       assertFalse(signedOutHandle.closed)
     }
+
+  @Test
+  fun `direct card chat and isolated public member chat never share or mutate each other state`() =
+    runTest {
+      val ad =
+        com.example.model.AdvertiserAd(
+          id = "ad_isolated_1",
+          ownerUid = "uid_owner",
+          name = "خالد",
+          country = "السعودية",
+          countryFlag = "🇸🇦",
+          glowTheme = com.example.model.CardGlowTheme.PURPLE,
+          socialLinks = listOf(com.example.model.SocialLink(com.example.model.SocialPlatform.WHATSAPP, "https://wa.me/966500000001")),
+        )
+      val cardRepo = FakeAdsCloudRepository(listOf(ad))
+      val mainVm =
+        com.example.ui.MainViewModel(
+          repository = cardRepo,
+          ioDispatcher = testDispatcher,
+          chatPollIntervalMs = 60_000L,
+          chatSummaryPollIntervalMs = 0L,
+        )
+      mainVm.onUserSessionChanged("uid_visitor", isAdmin = false, displayName = "فيصل")
+      testScheduler.runCurrent()
+
+      val publicRepo = FakePublicChatRepository(seedMessages())
+      publicRepo.activeCallerUid = "uid_visitor"
+      val publicVm =
+        PublicChatViewModel(
+          repository = publicRepo,
+          guestSessionStore = InMemoryGuestSessionStore(),
+          ioDispatcher = testDispatcher,
+          clockMs = { currentTimeMs },
+        )
+      publicVm.onAuthSessionChanged(RegisteredChatIdentity(uid = "uid_visitor", displayName = "فيصل"))
+      testScheduler.runCurrent()
+
+      // 1. Open Direct Card Chat (System 1) -> Public Chat (System 2) remains completely untouched
+      mainVm.openChatModal(ad)
+      testScheduler.runCurrent()
+      assertEquals("ad_isolated_1", mainVm.uiState.value.selectedChatAd?.id)
+      assertFalse(publicVm.uiState.value.isPublicChatOpen)
+      assertFalse(publicVm.uiState.value.isPrivateChatOpen)
+
+      // 2. Open Isolated Public Chat + internal Private Member Chat (System 2) -> Direct Card Chat state remains untouched
+      publicVm.onEnterPublicChatClicked()
+      testScheduler.runCurrent()
+      assertTrue(publicVm.uiState.value.isPublicChatOpen)
+      val conv =
+        PrivateMemberConversation(
+          id = "conv_pub_priv_1",
+          participantAUid = "uid_noura",
+          participantBUid = "uid_visitor",
+          partnerUid = "uid_noura",
+          partnerName = "نورة",
+        )
+      publicRepo.privateConversations["uid_noura::uid_visitor"] = conv
+      publicVm.openAuthorizedPrivateConversation(conv)
+      testScheduler.runCurrent()
+      assertTrue(publicVm.uiState.value.isPrivateChatOpen)
+      assertEquals("ad_isolated_1", mainVm.uiState.value.selectedChatAd?.id)
+
+      // 3. Back unwind inside System 2 closes internal Private Member Chat FIRST, keeping Public Chat open and Direct Card Chat untouched
+      publicVm.closePrivateChat()
+      assertFalse(publicVm.uiState.value.isPrivateChatOpen)
+      assertTrue(publicVm.uiState.value.isPublicChatOpen)
+      assertEquals("ad_isolated_1", mainVm.uiState.value.selectedChatAd?.id)
+
+      // 4. Second close exits Public Chat cleanly WITHOUT affecting Direct Card Chat
+      publicVm.closePublicChat()
+      assertFalse(publicVm.uiState.value.isPublicChatOpen)
+      assertEquals("ad_isolated_1", mainVm.uiState.value.selectedChatAd?.id)
+
+      // 5. Closing Direct Card Chat clears ONLY selectedChatAd and never mutates Public Chat state
+      mainVm.closeChatModal()
+      assertNull(mainVm.uiState.value.selectedChatAd)
+      assertFalse(publicVm.uiState.value.isPublicChatOpen)
+    }
 }
+
 

@@ -123,11 +123,11 @@ fun PublicChatFullScreenOverlay(
   Dialog(
     onDismissRequest = {
       when {
+        uiState.isPrivateChatOpen -> onClosePrivateChat()
         uiState.isMemberSettingsDialogOpen -> onDismissMemberSettings()
         uiState.selectedMemberForAction != null -> onDismissMemberAction()
         uiState.isOnlineMembersSheetOpen -> onCloseOnlineMembers()
         uiState.isPrivateInboxOpen -> onClosePrivateInbox()
-        uiState.isPrivateChatOpen -> onClosePrivateChat()
         else -> onClosePublicChat()
       }
     },
@@ -2006,19 +2006,24 @@ internal fun MemberIdentitySettingsDialog(
     modifier =
       Modifier
         .fillMaxSize()
-        .background(Color.Black.copy(alpha = 0.68f))
-        .clickable(enabled = !isSaving, onClick = onDismiss)
-        .padding(horizontal = 20.dp, vertical = 24.dp)
+        .padding(horizontal = 0.dp)
         .testTag("member_identity_settings_dialog"),
     contentAlignment = Alignment.Center,
   ) {
+    Box(
+      modifier =
+        Modifier
+          .matchParentSize()
+          .background(Color.Black.copy(alpha = 0.68f))
+          .clickable(enabled = !isSaving, onClick = onDismiss),
+    )
     Surface(
       modifier =
         Modifier
           .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 24.dp)
           .clip(RoundedCornerShape(24.dp))
-          .border(1.2.dp, previewColor.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
-          .clickable(enabled = false) {},
+          .border(1.2.dp, previewColor.copy(alpha = 0.65f), RoundedCornerShape(24.dp)),
       color = MidnightBottom,
       shape = RoundedCornerShape(24.dp),
     ) {
