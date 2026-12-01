@@ -1,6 +1,7 @@
 package com.example.publicchat
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -68,7 +70,6 @@ import com.example.ui.theme.MidnightBottom
 import com.example.ui.theme.MidnightTop
 import com.example.ui.theme.PromoPurpleGlow
 import com.example.ui.theme.TarfIcons
-import com.example.ui.theme.VibrantPink
 
 @Composable
 fun PrivateMemberChatContent(
@@ -91,9 +92,14 @@ fun PrivateMemberChatContent(
   val partnerDisplayName =
     conversation?.partnerName?.takeIf { it.isNotBlank() } ?: partner.displayName.ifBlank { "عضو" }
   val partnerAvatar = conversation?.partnerAvatarUrl ?: partner.avatarUrl
+  val partnerColor =
+    Color(
+      (conversation?.partnerColorOption ?: partner.colorOption).argbHex,
+    )
 
   val listState = rememberLazyListState()
   var draftMessage by remember(partner.senderUid) { mutableStateOf("") }
+  var isEmojiPickerOpen by remember(partner.senderUid) { mutableStateOf(false) }
   var hasScrolledInitially by remember(partner.senderUid) { mutableStateOf(false) }
   var previousCount by remember(partner.senderUid) { mutableIntStateOf(0) }
 
@@ -127,6 +133,7 @@ fun PrivateMemberChatContent(
   val submit = {
     val trimmed = draftMessage.trim()
     if (trimmed.isNotEmpty() && !isSending && conversation != null) {
+      isEmojiPickerOpen = false
       onSendMessage(trimmed) {
         draftMessage = ""
       }
@@ -148,7 +155,8 @@ fun PrivateMemberChatContent(
       modifier =
         Modifier
           .fillMaxWidth()
-          .background(Color.Black.copy(alpha = 0.30f))
+          .background(Color(0xFF0D1224))
+          .border(width = 0.7.dp, color = GlassBorder, shape = RoundedCornerShape(0.dp))
           .padding(horizontal = 10.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
@@ -173,6 +181,7 @@ fun PrivateMemberChatContent(
           avatarUrl = partnerAvatar,
           isRegistered = true,
           size = 40.dp,
+          accentColor = partnerColor,
         )
 
         Spacer(modifier = Modifier.width(10.dp))
@@ -186,7 +195,7 @@ fun PrivateMemberChatContent(
               MaterialTheme.typography.titleMedium.copy(
                 fontSize = 16.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
+                color = partnerColor,
               ),
           )
           Row(
@@ -218,8 +227,8 @@ fun PrivateMemberChatContent(
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFEF4444).copy(alpha = 0.18f))
-            .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .background(LiveRed.copy(alpha = 0.18f))
+            .border(1.dp, LiveRed.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
             .clickable { onClearError() }
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("private_member_chat_error"),
@@ -229,7 +238,7 @@ fun PrivateMemberChatContent(
         Icon(
           imageVector = TarfIcons.WarningAmber,
           contentDescription = null,
-          tint = Color(0xFFEF4444),
+          tint = LiveRed,
           modifier = Modifier.size(16.dp),
         )
         Text(
@@ -304,7 +313,7 @@ fun PrivateMemberChatContent(
             Text(
               text = "محادثة خاصة مع $partnerDisplayName",
               style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-              color = Color.White,
+              color = partnerColor,
               textAlign = TextAlign.Center,
             )
             Text(
@@ -318,6 +327,7 @@ fun PrivateMemberChatContent(
       }
 
       items(items = messages, key = { it.id }) { msg ->
+        val senderColor = Color(msg.senderColorOption.argbHex)
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = if (msg.isFromCurrentUser) Arrangement.End else Arrangement.Start,
@@ -336,14 +346,14 @@ fun PrivateMemberChatContent(
                 .clip(shape)
                 .background(
                   if (msg.isFromCurrentUser) {
-                    Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFFC026D3), VibrantPink))
+                    Color(0xFF1F163D)
                   } else {
-                    Brush.horizontalGradient(listOf(Color(0xFF1A213C), Color(0xFF21294A)))
+                    Color(0xFF171E36)
                   },
                 )
                 .border(
-                  width = 0.8.dp,
-                  color = if (msg.isFromCurrentUser) Color.White.copy(alpha = 0.22f) else GlassBorder,
+                  width = 1.dp,
+                  color = senderColor.copy(alpha = if (msg.isFromCurrentUser) 0.55f else 0.35f),
                   shape = shape,
                 )
                 .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -351,90 +361,142 @@ fun PrivateMemberChatContent(
             Text(
               text = msg.body,
               style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
-              color = Color.White,
+              color = senderColor,
             )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-              text = ChatTimeFormatter.formatShortTime(msg.createdAt),
-              style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-              color = Color.White.copy(alpha = 0.62f),
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
               modifier = Modifier.align(Alignment.End),
-            )
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(
+                text = ChatTimeFormatter.formatShortTime(msg.createdAt),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                color = Color.White.copy(alpha = 0.58f),
+              )
+              if (msg.isFromCurrentUser) {
+                Icon(
+                  imageVector = if (msg.isRead) PublicChatIcons.DoneAll else Icons.Filled.Check,
+                  contentDescription = if (msg.isRead) "مقروءة" else "تم الإرسال",
+                  tint = if (msg.isRead) CyanFrameStart else Color.White.copy(alpha = 0.55f),
+                  modifier =
+                    Modifier
+                      .size(13.dp)
+                      .testTag(if (msg.isRead) "private_msg_read_${msg.id}" else "private_msg_sent_${msg.id}"),
+                )
+              }
+            }
           }
         }
       }
     }
 
-    // Composer bar
-    Row(
+    // Composer bar with emoji toggle + rounded input + paper-plane send
+    Column(
       modifier =
         Modifier
           .fillMaxWidth()
-          .background(Color.Black.copy(alpha = 0.30f))
+          .background(Color(0xFF0D1224))
           .border(width = 0.8.dp, color = GlassBorder, shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-          .padding(horizontal = 12.dp, vertical = 10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      OutlinedTextField(
-        value = draftMessage,
-        onValueChange = {
-          if (it.length <= PublicChatValidators.MAX_PRIVATE_MESSAGE_LENGTH) {
-            draftMessage = it
-            if (errorMessage != null) onClearError()
-          }
-        },
-        enabled = !isSending && conversation != null,
-        placeholder = {
-          Text(
-            text = "اكتب رسالة خاصة إلى $partnerDisplayName...",
-            color = Color.White.copy(alpha = 0.45f),
-          )
-        },
-        maxLines = 3,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-        keyboardActions = KeyboardActions(onSend = { submit() }),
-        shape = RoundedCornerShape(24.dp),
-        colors =
-          OutlinedTextFieldDefaults.colors(
-            focusedTextColor = Color.White,
-            unfocusedTextColor = Color.White,
-            focusedBorderColor = CyanFrameStart,
-            unfocusedBorderColor = GlassBorder,
-            cursorColor = CyanFrameStart,
-          ),
-        modifier = Modifier.weight(1f).testTag("private_member_chat_input"),
-      )
+      AnimatedVisibility(visible = isEmojiPickerOpen) {
+        ChatEmojiPickerBar(
+          onEmojiSelected = { emoji ->
+            if (draftMessage.length + emoji.length <= PublicChatValidators.MAX_PRIVATE_MESSAGE_LENGTH) {
+              draftMessage += emoji
+            }
+          },
+        )
+      }
 
-      val canSend = draftMessage.trim().isNotEmpty() && !isSending && conversation != null
-      Box(
-        modifier =
-          Modifier
-            .size(48.dp)
-            .alpha(if (canSend) 1f else 0.45f)
-            .shadow(
-              elevation = if (canSend) 10.dp else 0.dp,
-              shape = CircleShape,
-              ambientColor = CyanFrameStart.copy(alpha = 0.55f),
-              spotColor = PromoPurpleGlow.copy(alpha = 0.55f),
-            )
-            .clip(CircleShape)
-            .background(
-              Brush.horizontalGradient(listOf(PromoPurpleGlow, CyanFrameStart)),
-            )
-            .clickable(enabled = canSend, role = Role.Button, onClick = submit)
-            .testTag("private_member_chat_send_button"),
-        contentAlignment = Alignment.Center,
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        if (isSending) {
-          CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-        } else {
+        Box(
+          modifier =
+            Modifier
+              .size(42.dp)
+              .clip(CircleShape)
+              .background(if (isEmojiPickerOpen) CyanFrameStart.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.07f))
+              .border(1.dp, if (isEmojiPickerOpen) CyanFrameStart.copy(alpha = 0.6f) else GlassBorder, CircleShape)
+              .clickable(role = Role.Button) { isEmojiPickerOpen = !isEmojiPickerOpen }
+              .testTag("private_chat_emoji_button"),
+          contentAlignment = Alignment.Center,
+        ) {
           Icon(
-            imageVector = Icons.AutoMirrored.Filled.Send,
-            contentDescription = "إرسال رسالة خاصة",
-            tint = Color.White,
-            modifier = Modifier.size(20.dp),
+            imageVector = PublicChatIcons.Mood,
+            contentDescription = "الإيموجي",
+            tint = if (isEmojiPickerOpen) CyanFrameStart else Color.White.copy(alpha = 0.78f),
+            modifier = Modifier.size(21.dp),
           )
+        }
+
+        OutlinedTextField(
+          value = draftMessage,
+          onValueChange = {
+            if (it.length <= PublicChatValidators.MAX_PRIVATE_MESSAGE_LENGTH) {
+              draftMessage = it
+              if (errorMessage != null) onClearError()
+            }
+          },
+          enabled = !isSending && conversation != null,
+          placeholder = {
+            Text(
+              text = "اكتب رسالة خاصة إلى $partnerDisplayName...",
+              color = Color.White.copy(alpha = 0.45f),
+            )
+          },
+          maxLines = 3,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+          keyboardActions = KeyboardActions(onSend = { submit() }),
+          shape = RoundedCornerShape(26.dp),
+          colors =
+            OutlinedTextFieldDefaults.colors(
+              focusedTextColor = Color.White,
+              unfocusedTextColor = Color.White,
+              focusedBorderColor = CyanFrameStart,
+              unfocusedBorderColor = GlassBorder,
+              cursorColor = CyanFrameStart,
+              focusedContainerColor = Color.White.copy(alpha = 0.05f),
+              unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
+            ),
+          modifier = Modifier.weight(1f).testTag("private_member_chat_input"),
+        )
+
+        val canSend = draftMessage.trim().isNotEmpty() && !isSending && conversation != null
+        Box(
+          modifier =
+            Modifier
+              .size(46.dp)
+              .alpha(if (canSend) 1f else 0.45f)
+              .shadow(
+                elevation = if (canSend) 10.dp else 0.dp,
+                shape = CircleShape,
+                ambientColor = CyanFrameStart.copy(alpha = 0.55f),
+                spotColor = PromoPurpleGlow.copy(alpha = 0.55f),
+              )
+              .clip(CircleShape)
+              .background(
+                Brush.horizontalGradient(listOf(PromoPurpleGlow, CyanFrameStart)),
+              )
+              .clickable(enabled = canSend, role = Role.Button, onClick = submit)
+              .testTag("private_member_chat_send_button"),
+          contentAlignment = Alignment.Center,
+        ) {
+          if (isSending) {
+            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+          } else {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.Send,
+              contentDescription = "إرسال رسالة خاصة",
+              tint = Color.White,
+              modifier = Modifier.size(20.dp),
+            )
+          }
         }
       }
     }

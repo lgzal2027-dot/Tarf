@@ -7,58 +7,67 @@ import java.util.UUID
 interface GuestSessionStore {
   fun loadGuestSession(): GuestChatSession?
   fun saveGuestSession(session: GuestChatSession)
-  fun createDraftSession(nickname: String): GuestChatSession
+  fun createDraftSession(
+    nickname: String,
+    avatarUrl: String? = null,
+    avatarStoragePath: String? = null,
+    colorKey: String = ChatColorOption.Default.key,
+  ): GuestChatSession
   fun clearGuestSession()
 }
 
+/**
+ * Strictly in-memory guest session manager.
+ * Per security & privacy policy, guest nickname, avatar, and chat color are NEVER persisted
+ * to SharedPreferences or disk for restoration in a new session.
+ */
 class ChatGuestSessionManager(
   context: Context,
 ) : GuestSessionStore {
 
-  private val prefs =
-    context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   private val secureRandom = SecureRandom()
 
-  override fun loadGuestSession(): GuestChatSession? {
-    val sessionId = prefs.getString(KEY_SESSION_ID, null)?.trim().orEmpty()
-    val sessionToken = prefs.getString(KEY_SESSION_TOKEN, null)?.trim().orEmpty()
-    val nickname = prefs.getString(KEY_NICKNAME, null)?.trim().orEmpty()
-    val createdAt = prefs.getString(KEY_CREATED_AT, null)?.trim().orEmpty()
-    if (sessionId.isEmpty() || sessionToken.length < 24 || nickname.isEmpty()) {
-      return null
+  @Volatile
+  private var activeInMemorySession: GuestChatSession? = null
+
+  init {
+    // Clean up any legacy persisted guest preferences from older app versions
+    runCatching {
+      context.applicationContext
+        .getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .clear()
+        .apply()
     }
-    return GuestChatSession(
-      sessionId = sessionId,
-      sessionToken = sessionToken,
-      nickname = nickname,
-      createdAtIso = createdAt,
-    )
   }
+
+  override fun loadGuestSession(): GuestChatSession? = activeInMemorySession
 
   override fun saveGuestSession(session: GuestChatSession) {
-    prefs
-      .edit()
-      .putString(KEY_SESSION_ID, session.sessionId)
-      .putString(KEY_SESSION_TOKEN, session.sessionToken)
-      .putString(KEY_NICKNAME, session.nickname)
-      .putString(KEY_CREATED_AT, session.createdAtIso)
-      .apply()
+    activeInMemorySession = session
   }
 
-  override fun createDraftSession(nickname: String): GuestChatSession {
-    val existing = loadGuestSession()
-    val sessionId = existing?.sessionId ?: UUID.randomUUID().toString()
-    val sessionToken = existing?.sessionToken ?: generateSecureTokenHex()
+  override fun createDraftSession(
+    nickname: String,
+    avatarUrl: String?,
+    avatarStoragePath: String?,
+    colorKey: String,
+  ): GuestChatSession {
+    val sessionId = UUID.randomUUID().toString()
+    val sessionToken = generateSecureTokenHex()
     return GuestChatSession(
       sessionId = sessionId,
       sessionToken = sessionToken,
       nickname = PublicChatValidators.normalizeNickname(nickname),
-      createdAtIso = existing?.createdAtIso.orEmpty(),
+      avatarUrl = PublicChatValidators.sanitizeAvatarUrl(avatarUrl),
+      avatarStoragePath = avatarStoragePath,
+      colorKey = ChatColorOption.fromKey(colorKey).key,
+      createdAtIso = "",
     )
   }
 
   override fun clearGuestSession() {
-    prefs.edit().clear().apply()
+    activeInMemorySession = null
   }
 
   private fun generateSecureTokenHex(): String {
@@ -73,11 +82,7 @@ class ChatGuestSessionManager(
   }
 
   companion object {
-    private const val PREFS_NAME = "taaruf_public_chat_guest_v1"
-    private const val KEY_SESSION_ID = "guest_session_id"
-    private const val KEY_SESSION_TOKEN = "guest_session_token"
-    private const val KEY_NICKNAME = "guest_nickname"
-    private const val KEY_CREATED_AT = "guest_created_at"
+    private const val LEGACY_PREFS_NAME = "taaruf_public_chat_guest_v1"
     private const val HEX_CHARS = "0123456789abcdef"
   }
 }

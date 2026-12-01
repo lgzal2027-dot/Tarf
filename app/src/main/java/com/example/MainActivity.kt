@@ -690,10 +690,14 @@ fun TaarufMainScreen(
   if (publicChatUiState.isNicknameDialogOpen && publicChatViewModel != null) {
     PublicChatNicknameDialog(
       nicknameInput = publicChatUiState.nicknameInput,
+      guestAvatarLocalUri = publicChatUiState.guestAvatarLocalUri,
+      selectedColorKey = publicChatUiState.selectedColorKey,
       isRegisteredUser = publicChatUiState.isRegisteredUser,
       errorMessage = publicChatUiState.nicknameError,
       isConfirming = publicChatUiState.isConfirmingNickname,
       onNicknameChange = publicChatViewModel::updateNicknameInput,
+      onAvatarSelected = publicChatViewModel::updateGuestAvatarLocalUri,
+      onColorSelected = publicChatViewModel::updateSelectedColor,
       onConfirm = publicChatViewModel::confirmNicknameAndEnterChat,
       onDismiss = publicChatViewModel::dismissNicknameDialog,
     )
@@ -712,6 +716,20 @@ fun TaarufMainScreen(
       onLoadOlderPrivate = publicChatViewModel::loadOlderPrivateMessages,
       onClearPrivateError = publicChatViewModel::clearPrivateError,
       onClosePrivateChat = publicChatViewModel::closePrivateChat,
+      onOpenOnlineMembers = publicChatViewModel::openOnlineMembersSheet,
+      onCloseOnlineMembers = publicChatViewModel::closeOnlineMembersSheet,
+      onOpenPrivateInbox = publicChatViewModel::openPrivateInbox,
+      onClosePrivateInbox = publicChatViewModel::closePrivateInbox,
+      onRefreshPrivateInbox = { publicChatViewModel.refreshPrivateInboxAndRequests() },
+      onDismissMemberAction = publicChatViewModel::dismissMemberActionDialog,
+      onRequestPrivateChatWithSelected = publicChatViewModel::requestPrivateChatWithSelectedMember,
+      onRespondPrivateRequest = publicChatViewModel::respondToPrivateChatRequest,
+      onOpenAuthorizedConversation = publicChatViewModel::openAuthorizedPrivateConversation,
+      onOpenColorPicker = publicChatViewModel::openColorPickerDialog,
+      onDismissColorPicker = publicChatViewModel::dismissColorPickerDialog,
+      onSaveMemberColor = publicChatViewModel::updateMemberChatColor,
+      onDismissGuestReminder = publicChatViewModel::dismissGuestReminder,
+      onDismissIncomingNotification = publicChatViewModel::dismissIncomingNotification,
     )
   }
 

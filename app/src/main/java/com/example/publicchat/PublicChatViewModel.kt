@@ -23,17 +23,37 @@ data class PublicChatUiState(
   val isSendingPublic: Boolean = false,
   val connectionState: RealtimeConnectionState = RealtimeConnectionState.DISCONNECTED,
   val onlineCount: Int? = null,
+  val onlineMembers: List<OnlineChatMember> = emptyList(),
   val publicErrorMessage: String? = null,
   val publicInfoBanner: String? = null,
   val isPublicChatOpen: Boolean = false,
+  val isOnlineMembersSheetOpen: Boolean = false,
+  val isPrivateInboxOpen: Boolean = false,
+  val isColorPickerDialogOpen: Boolean = false,
+  val isGuestReminderVisible: Boolean = true,
+  // Guest entry dialog state (strictly per-session, never persisted to disk)
   val isNicknameDialogOpen: Boolean = false,
   val nicknameInput: String = "",
+  val guestAvatarLocalUri: String? = null,
+  val selectedColorKey: String = ChatColorOption.Default.key,
   val nicknameError: String? = null,
   val isConfirmingNickname: Boolean = false,
   val guestSession: GuestChatSession? = null,
+  // Registered member identity & persistent color preference
   val registeredIdentity: RegisteredChatIdentity? = null,
+  val memberColorKey: String = ChatColorOption.Default.key,
+  val isSavingColor: Boolean = false,
   val activeDisplayName: String = "",
-  // Independent 1-on-1 member private chat
+  // Member profile action popup (request private chat)
+  val selectedMemberForAction: PublicChatParticipant? = null,
+  val isSendingPrivateRequest: Boolean = false,
+  // Private requests, inbox conversations, and live notifications
+  val privateRequests: List<PrivateChatRequest> = emptyList(),
+  val privateConversations: List<PrivateMemberConversation> = emptyList(),
+  val isLoadingInbox: Boolean = false,
+  val respondingRequestIds: Set<String> = emptySet(),
+  val incomingLiveNotification: ChatNotificationItem? = null,
+  // Independent 1-on-1 member private chat screen
   val pendingPrivatePartnerAfterAuth: PublicChatParticipant? = null,
   val authPromptForPrivateChat: String? = null,
   val activePrivatePartner: PublicChatParticipant? = null,
@@ -49,11 +69,44 @@ data class PublicChatUiState(
   val isRegisteredUser: Boolean
     get() = registeredIdentity != null
 
+  val activeColorKey: String
+    get() =
+      if (isRegisteredUser) {
+        memberColorKey
+      } else {
+        guestSession?.colorKey ?: selectedColorKey
+      }
+
+  val activeColorOption: ChatColorOption
+    get() = ChatColorOption.fromKey(activeColorKey)
+
   val previewMessages: List<PublicChatMessage>
     get() = if (messages.size <= 12) messages else messages.takeLast(12)
 
   val isPrivateChatOpen: Boolean
     get() = activePrivatePartner != null && registeredIdentity != null
+
+  val pendingIncomingRequests: List<PrivateChatRequest>
+    get() {
+      val uid = registeredIdentity?.uid ?: return emptyList()
+      return privateRequests.filter {
+        it.status == PrivateChatRequestStatus.PENDING && it.recipientUid == uid
+      }
+    }
+
+  val pendingOutgoingRequests: List<PrivateChatRequest>
+    get() {
+      val uid = registeredIdentity?.uid ?: return emptyList()
+      return privateRequests.filter {
+        it.status == PrivateChatRequestStatus.PENDING && it.senderUid == uid
+      }
+    }
+
+  val totalUnreadPrivateMessages: Int
+    get() = privateConversations.sumOf { it.unreadCount.coerceAtLeast(0) }
+
+  val totalPrivateBadgeCount: Int
+    get() = pendingIncomingRequests.size + totalUnreadPrivateMessages
 }
 
 class PublicChatViewModel(
@@ -74,18 +127,23 @@ class PublicChatViewModel(
   private var privateRealtimeHandle: PrivateChatRealtimeHandle? = null
   private var privateRealtimeCollectorJobs: List<Job> = emptyList()
 
+  private var inboxRealtimeHandle: UserPrivateInboxRealtimeHandle? = null
+  private var inboxRealtimeCollectorJobs: List<Job> = emptyList()
+
   private var isForegroundActive: Boolean = false
   private var lastPublicSentAtMs: Long = 0L
   private var lastPublicSentText: String = ""
   private var chosenMemberDisplayName: String? = null
 
   init {
-    val savedGuest = runCatching { guestSessionStore.loadGuestSession() }.getOrNull()
-    if (savedGuest != null) {
+    // Guest sessions are strictly in-memory per session (never restored from disk).
+    val currentGuest = runCatching { guestSessionStore.loadGuestSession() }.getOrNull()
+    if (currentGuest != null) {
       _uiState.update {
         it.copy(
-          guestSession = savedGuest,
-          activeDisplayName = savedGuest.nickname,
+          guestSession = currentGuest,
+          activeDisplayName = currentGuest.nickname,
+          selectedColorKey = currentGuest.colorKey,
         )
       }
     }
@@ -97,13 +155,18 @@ class PublicChatViewModel(
     isForegroundActive = active
     if (active) {
       ensurePublicRealtimeConnected()
-      val conv = _uiState.value.activePrivateConversation
       val uid = _uiState.value.registeredIdentity?.uid
+      if (!uid.isNullOrBlank()) {
+        ensureUserInboxRealtimeConnected(uid)
+        refreshPrivateInboxAndRequests(uid)
+      }
+      val conv = _uiState.value.activePrivateConversation
       if (conv != null && !uid.isNullOrBlank()) {
         ensurePrivateRealtimeConnected(conv.id, uid)
       }
     } else {
       disconnectPrivateRealtime()
+      disconnectUserInboxRealtime()
       disconnectPublicRealtime()
     }
   }
@@ -113,11 +176,19 @@ class PublicChatViewModel(
     if (identity == null) {
       chosenMemberDisplayName = null
       disconnectPrivateRealtime()
-      val savedGuest = _uiState.value.guestSession
+      disconnectUserInboxRealtime()
+      val currentGuest = _uiState.value.guestSession
       _uiState.update { state ->
         state.copy(
           registeredIdentity = null,
-          activeDisplayName = savedGuest?.nickname.orEmpty(),
+          memberColorKey = ChatColorOption.Default.key,
+          activeDisplayName = currentGuest?.nickname.orEmpty(),
+          isPrivateInboxOpen = false,
+          isColorPickerDialogOpen = false,
+          selectedMemberForAction = null,
+          privateRequests = emptyList(),
+          privateConversations = emptyList(),
+          incomingLiveNotification = null,
           activePrivatePartner = null,
           activePrivateConversation = null,
           privateMessages = emptyList(),
@@ -126,7 +197,7 @@ class PublicChatViewModel(
           privateConnectionState = RealtimeConnectionState.DISCONNECTED,
         )
       }
-      updateRealtimePresence()
+      syncActivePresenceIfInRoom()
       return
     }
 
@@ -144,13 +215,105 @@ class PublicChatViewModel(
     }
 
     if (previousUid != identity.uid) {
-      updateRealtimePresence()
+      loadMemberChatSettings(identity)
+      refreshPrivateInboxAndRequests(identity.uid)
+      if (isForegroundActive) {
+        ensureUserInboxRealtimeConnected(identity.uid)
+      }
+      syncActivePresenceIfInRoom()
     }
 
-    // Automatically redirect returning visitor straight into private chat with the tapped member!
+    // Returning visitor after signing in: open member action sheet to send private chat request cleanly
     if (pendingPartner != null && pendingPartner.canReceivePrivateChat && pendingPartner.senderUid != identity.uid) {
-      _uiState.update { it.copy(isPublicChatOpen = true) }
-      openPrivateChatWith(pendingPartner)
+      _uiState.update {
+        it.copy(
+          isPublicChatOpen = true,
+          selectedMemberForAction = pendingPartner,
+        )
+      }
+      ensurePublicRealtimeConnected()
+      syncActivePresenceIfInRoom()
+    }
+  }
+
+  private fun loadMemberChatSettings(identity: RegisteredChatIdentity) {
+    viewModelScope.launch {
+      val result =
+        withContext(ioDispatcher) {
+          repository.fetchOrUpdateMemberChatSettings(
+            colorKey = null,
+            avatarUrl = identity.avatarUrl,
+          )
+        }
+      result.onSuccess { settings ->
+        if (_uiState.value.registeredIdentity?.uid != identity.uid) return@onSuccess
+        val resolvedColor = ChatColorOption.fromKey(settings.colorKey).key
+        _uiState.update { state ->
+          state.copy(
+            memberColorKey = resolvedColor,
+            selectedColorKey = resolvedColor,
+            registeredIdentity =
+              state.registeredIdentity?.copy(
+                colorKey = resolvedColor,
+                avatarUrl = state.registeredIdentity.avatarUrl ?: settings.avatarUrl,
+              ),
+          )
+        }
+        syncActivePresenceIfInRoom()
+      }
+    }
+  }
+
+  fun openColorPickerDialog() {
+    if (!_uiState.value.isRegisteredUser) return
+    _uiState.update {
+      it.copy(
+        isColorPickerDialogOpen = true,
+        selectedColorKey = it.memberColorKey,
+      )
+    }
+  }
+
+  fun dismissColorPickerDialog() {
+    if (_uiState.value.isSavingColor) return
+    _uiState.update { it.copy(isColorPickerDialogOpen = false) }
+  }
+
+  fun updateMemberChatColor(colorOption: ChatColorOption) {
+    val identity = _uiState.value.registeredIdentity ?: return
+    if (_uiState.value.isSavingColor) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isSavingColor = true, publicErrorMessage = null) }
+      val result =
+        withContext(ioDispatcher) {
+          repository.fetchOrUpdateMemberChatSettings(
+            colorKey = colorOption.key,
+            avatarUrl = identity.avatarUrl,
+          )
+        }
+      result
+        .onSuccess { saved ->
+          val cleanKey = ChatColorOption.fromKey(saved.colorKey).key
+          _uiState.update { state ->
+            state.copy(
+              memberColorKey = cleanKey,
+              selectedColorKey = cleanKey,
+              registeredIdentity = state.registeredIdentity?.copy(colorKey = cleanKey),
+              isSavingColor = false,
+              isColorPickerDialogOpen = false,
+              publicInfoBanner = "تم تحديث لون اسمك ورسائلك إلى ${colorOption.labelAr} وحفظه لحسابك.",
+            )
+          }
+          syncActivePresenceIfInRoom()
+        }
+        .onFailure { error ->
+          _uiState.update {
+            it.copy(
+              isSavingColor = false,
+              publicErrorMessage = error.message ?: "تعذر حفظ لون الكتابة حالياً.",
+            )
+          }
+        }
     }
   }
 
@@ -159,7 +322,10 @@ class PublicChatViewModel(
       if (!isRefresh && _uiState.value.messages.isEmpty()) {
         _uiState.update { it.copy(isInitialLoading = true, publicErrorMessage = null) }
       }
-      val result = withContext(ioDispatcher) { repository.fetchRecentPublicMessages(limit = PAGE_SIZE) }
+      val result =
+        withContext(ioDispatcher) {
+          repository.fetchRecentPublicMessages(limit = PublicChatValidators.MAX_RETENTION_MESSAGES)
+        }
       result
         .onSuccess { fetched ->
           _uiState.update { state ->
@@ -167,7 +333,7 @@ class PublicChatViewModel(
             state.copy(
               messages = merged,
               isInitialLoading = false,
-              hasMoreOlderMessages = fetched.size >= PAGE_SIZE,
+              hasMoreOlderMessages = false,
               publicErrorMessage = null,
             )
           }
@@ -201,7 +367,7 @@ class PublicChatViewModel(
             current.copy(
               messages = merged,
               isLoadingOlder = false,
-              hasMoreOlderMessages = older.size >= OLDER_PAGE_SIZE,
+              hasMoreOlderMessages = older.size >= OLDER_PAGE_SIZE && merged.size < PublicChatValidators.MAX_RETENTION_MESSAGES,
             )
           }
         }
@@ -216,20 +382,58 @@ class PublicChatViewModel(
     }
   }
 
+  /**
+   * Entry point when user taps "دخول الدردشة":
+   * - Registered members enter immediately using their saved profile name, avatar, and saved chat color.
+   * - Guests with an active in-memory session enter immediately; new guest sessions must provide
+   *   nickname + phone avatar + color.
+   */
   fun onEnterPublicChatClicked() {
     val state = _uiState.value
-    val prefill =
-      if (state.registeredIdentity != null) {
-        chosenMemberDisplayName
-          ?.takeIf { it.isNotBlank() }
-          ?: state.registeredIdentity.displayName.trim()
-      } else {
-        state.guestSession?.nickname.orEmpty()
+    val registered = state.registeredIdentity
+    if (registered != null) {
+      val cleanName =
+        chosenMemberDisplayName?.takeIf { it.isNotBlank() }
+          ?: registered.displayName.trim().ifBlank { "عضو" }
+      _uiState.update {
+        it.copy(
+          activeDisplayName = cleanName,
+          isNicknameDialogOpen = false,
+          isPublicChatOpen = true,
+          publicErrorMessage = null,
+          publicInfoBanner = null,
+        )
       }
+      ensurePublicRealtimeConnected()
+      syncActivePresenceIfInRoom()
+      refreshPrivateInboxAndRequests(registered.uid)
+      ensureUserInboxRealtimeConnected(registered.uid)
+      return
+    }
+
+    // Active in-memory guest session in the SAME app session
+    val existingGuest = state.guestSession
+    if (existingGuest != null) {
+      _uiState.update {
+        it.copy(
+          activeDisplayName = existingGuest.nickname,
+          isNicknameDialogOpen = false,
+          isPublicChatOpen = true,
+          publicErrorMessage = null,
+        )
+      }
+      ensurePublicRealtimeConnected()
+      syncActivePresenceIfInRoom()
+      return
+    }
+
+    // New guest session: require fresh nickname + avatar photo + color selection
     _uiState.update {
       it.copy(
         isNicknameDialogOpen = true,
-        nicknameInput = prefill,
+        nicknameInput = "",
+        guestAvatarLocalUri = null,
+        selectedColorKey = ChatColorOption.Default.key,
         nicknameError = null,
         publicInfoBanner = null,
       )
@@ -243,6 +447,28 @@ class PublicChatViewModel(
         nicknameError = null,
       )
     }
+  }
+
+  fun updateGuestAvatarLocalUri(uriString: String?) {
+    _uiState.update {
+      it.copy(
+        guestAvatarLocalUri = uriString,
+        nicknameError = null,
+      )
+    }
+  }
+
+  fun updateSelectedColor(colorOption: ChatColorOption) {
+    _uiState.update {
+      it.copy(
+        selectedColorKey = colorOption.key,
+        nicknameError = null,
+      )
+    }
+  }
+
+  fun dismissGuestReminder() {
+    _uiState.update { it.copy(isGuestReminderVisible = false) }
   }
 
   fun dismissNicknameDialog() {
@@ -262,9 +488,11 @@ class PublicChatViewModel(
     val currentUid = state.registeredIdentity?.uid
     val currentGuestId = state.guestSession?.sessionId
     val otherRecentNames =
-      state.messages
-        .filterNot { it.isOwnedBy(currentUid, currentGuestId) }
-        .map { it.displayName }
+      (state.messages.filterNot { it.isOwnedBy(currentUid, currentGuestId) }.map { it.displayName } +
+        state.onlineMembers.filterNot {
+          (currentUid != null && it.senderUid == currentUid) ||
+            (currentGuestId != null && it.guestSessionId == currentGuestId)
+        }.map { it.displayName })
 
     val validation =
       PublicChatValidators.validateNickname(
@@ -279,27 +507,65 @@ class PublicChatViewModel(
     }
 
     val cleanName = (validation as NicknameValidationResult.Valid).normalized
+    val chosenColor = ChatColorOption.fromKey(state.selectedColorKey)
 
     if (state.registeredIdentity != null) {
       chosenMemberDisplayName = cleanName
       _uiState.update {
         it.copy(
           activeDisplayName = cleanName,
+          memberColorKey = chosenColor.key,
           isNicknameDialogOpen = false,
           nicknameError = null,
           isPublicChatOpen = true,
           publicErrorMessage = null,
         )
       }
+      updateMemberChatColor(chosenColor)
       ensurePublicRealtimeConnected()
-      updateRealtimePresence()
+      syncActivePresenceIfInRoom()
       return
     }
 
-    // Guest visitor: create or update server-verified guest session
+    // Guest validation: avatar photo from phone is REQUIRED for every new guest session
+    val localAvatarUri = state.guestAvatarLocalUri?.trim().orEmpty()
+    if (localAvatarUri.isEmpty()) {
+      _uiState.update {
+        it.copy(nicknameError = "يرجى اختيار صورة رمزية من الهاتف قبل الدخول إلى الدردشة.")
+      }
+      return
+    }
+
+    // Guest visitor: upload compressed avatar to guest storage -> register server-verified session
     viewModelScope.launch {
       _uiState.update { it.copy(isConfirmingNickname = true, nicknameError = null) }
-      val draft = guestSessionStore.createDraftSession(cleanName)
+      val draftBase = guestSessionStore.createDraftSession(nickname = cleanName, colorKey = chosenColor.key)
+      val uploadedAvatarResult =
+        withContext(ioDispatcher) {
+          if (localAvatarUri.startsWith("https://") || localAvatarUri.startsWith("http://")) {
+            Result.success(UploadedGuestAvatar(publicUrl = localAvatarUri, storagePath = "chat-guests/${draftBase.sessionId}/avatar.jpg"))
+          } else {
+            repository.uploadGuestAvatar(sessionId = draftBase.sessionId, localPhotoUri = localAvatarUri)
+          }
+        }
+
+      val uploadedAvatar =
+        uploadedAvatarResult.getOrElse { err ->
+          _uiState.update {
+            it.copy(
+              isConfirmingNickname = false,
+              nicknameError = err.message ?: "تعذر رفع الصورة الرمزية، يرجى اختيار صورة صالحة والمحاولة مجدداً.",
+            )
+          }
+          return@launch
+        }
+
+      val draft =
+        draftBase.copy(
+          avatarUrl = uploadedAvatar.publicUrl,
+          avatarStoragePath = uploadedAvatar.storagePath,
+          colorKey = chosenColor.key,
+        )
       val result = withContext(ioDispatcher) { repository.registerOrUpdateGuestSession(draft) }
       result
         .onSuccess { confirmed ->
@@ -308,6 +574,8 @@ class PublicChatViewModel(
             it.copy(
               guestSession = confirmed,
               activeDisplayName = confirmed.nickname,
+              selectedColorKey = confirmed.colorKey,
+              isGuestReminderVisible = true,
               isConfirmingNickname = false,
               isNicknameDialogOpen = false,
               nicknameError = null,
@@ -316,13 +584,13 @@ class PublicChatViewModel(
             )
           }
           ensurePublicRealtimeConnected()
-          updateRealtimePresence()
+          syncActivePresenceIfInRoom()
         }
         .onFailure { error ->
           _uiState.update {
             it.copy(
               isConfirmingNickname = false,
-              nicknameError = error.message ?: "تعذر تأكيد الاسم المستعار، يرجى المحاولة مرة أخرى.",
+              nicknameError = error.message ?: "تعذر تأكيد جلسة الزائر، يرجى المحاولة مرة أخرى.",
             )
           }
         }
@@ -331,9 +599,14 @@ class PublicChatViewModel(
 
   fun closePublicChat() {
     disconnectPrivateRealtime()
+    publicRealtimeHandle?.untrackActiveMember()
     _uiState.update {
       it.copy(
         isPublicChatOpen = false,
+        isOnlineMembersSheetOpen = false,
+        isPrivateInboxOpen = false,
+        isColorPickerDialogOpen = false,
+        selectedMemberForAction = null,
         activePrivatePartner = null,
         activePrivateConversation = null,
         privateMessages = emptyList(),
@@ -342,6 +615,36 @@ class PublicChatViewModel(
         publicErrorMessage = null,
       )
     }
+  }
+
+  // Online Members sheet controls (X closes ONLY the members list, never ends session!)
+  fun openOnlineMembersSheet() {
+    _uiState.update { it.copy(isOnlineMembersSheetOpen = true) }
+  }
+
+  fun closeOnlineMembersSheet() {
+    _uiState.update { it.copy(isOnlineMembersSheetOpen = false) }
+  }
+
+  // Private Inbox controls
+  fun openPrivateInbox() {
+    val uid = _uiState.value.registeredIdentity?.uid
+    if (uid.isNullOrBlank()) {
+      _uiState.update {
+        it.copy(authPromptForPrivateChat = PRIVATE_CHAT_AUTH_PROMPT)
+      }
+      return
+    }
+    _uiState.update { it.copy(isPrivateInboxOpen = true, isOnlineMembersSheetOpen = false) }
+    refreshPrivateInboxAndRequests(uid)
+  }
+
+  fun closePrivateInbox() {
+    _uiState.update { it.copy(isPrivateInboxOpen = false) }
+  }
+
+  fun dismissIncomingNotification() {
+    _uiState.update { it.copy(incomingLiveNotification = null) }
   }
 
   fun sendPublicMessage(
@@ -371,7 +674,12 @@ class PublicChatViewModel(
     val registered = state.registeredIdentity
     val guest = state.guestSession
     if (registered == null && guest == null) {
-      _uiState.update { it.copy(isNicknameDialogOpen = true, nicknameError = "يرجى اختيار اسم مستعار أولاً.") }
+      _uiState.update {
+        it.copy(
+          isNicknameDialogOpen = true,
+          nicknameError = "يرجى إدخال الاسم والصورة واللون قبل إرسال الرسائل.",
+        )
+      }
       return
     }
 
@@ -385,7 +693,7 @@ class PublicChatViewModel(
               val displayName =
                 state.activeDisplayName.ifBlank { registered.displayName.trim().ifBlank { "عضو" } }
               repository.sendPublicMessageAsMember(
-                identity = registered,
+                identity = registered.copy(colorKey = state.memberColorKey),
                 displayName = displayName,
                 body = cleanBody,
                 clientNonce = clientNonce,
@@ -422,39 +730,311 @@ class PublicChatViewModel(
     }
   }
 
+  /**
+   * Clicking any member (from Online Members list or Public Messages) opens the Member Action popup
+   * rather than jumping straight into a private chat without permission.
+   */
   fun onParticipantClicked(participant: PublicChatParticipant) {
     val state = _uiState.value
     val currentIdentity = state.registeredIdentity
 
-    // Tapping own name does nothing
     if (currentIdentity != null && participant.senderUid == currentIdentity.uid) return
     if (currentIdentity == null && participant.guestSessionId != null && participant.guestSessionId == state.guestSession?.sessionId) {
       return
     }
 
-    // Cannot open 1-on-1 account chat with an unregistered guest
-    if (!participant.canReceivePrivateChat) {
+    _uiState.update {
+      it.copy(
+        isOnlineMembersSheetOpen = false,
+        selectedMemberForAction = participant,
+      )
+    }
+  }
+
+  fun dismissMemberActionDialog() {
+    if (_uiState.value.isSendingPrivateRequest) return
+    _uiState.update { it.copy(selectedMemberForAction = null) }
+  }
+
+  fun requestPrivateChatWithSelectedMember() {
+    val partner = _uiState.value.selectedMemberForAction ?: return
+    requestPrivateChatWith(partner)
+  }
+
+  fun requestPrivateChatWith(partner: PublicChatParticipant) {
+    val state = _uiState.value
+    val currentIdentity = state.registeredIdentity
+
+    if (!partner.canReceivePrivateChat) {
       _uiState.update {
         it.copy(
-          publicInfoBanner = "هذا العضو يشارك كزائر حالياً، المحادثات الخاصة متاحة مع الأعضاء المسجلين فقط.",
+          selectedMemberForAction = null,
+          publicInfoBanner = "هذا العضو يشارك كزائر حالياً، المراسلة الخاصة متاحة بين الأعضاء المسجلين فقط.",
         )
       }
       return
     }
 
-    // Case 2: Visitor is NOT signed in -> block private chat, save target partner, prompt AccountAuthModal
     if (currentIdentity == null) {
       _uiState.update {
         it.copy(
-          pendingPrivatePartnerAfterAuth = participant,
+          selectedMemberForAction = null,
+          pendingPrivatePartnerAfterAuth = partner,
           authPromptForPrivateChat = PRIVATE_CHAT_AUTH_PROMPT,
         )
       }
       return
     }
 
-    // Case 1: Signed-in user -> open direct 1-on-1 private chat
-    openPrivateChatWith(participant)
+    if (partner.senderUid == currentIdentity.uid) return
+
+    // If an already-authorized private conversation exists between these two members, open it directly!
+    val existingConv = state.privateConversations.firstOrNull { it.partnerUid == partner.senderUid }
+    if (existingConv != null) {
+      _uiState.update { it.copy(selectedMemberForAction = null) }
+      openAuthorizedPrivateConversation(existingConv)
+      return
+    }
+
+    // Check if an incoming pending request from this member already exists
+    val existingIncoming =
+      state.pendingIncomingRequests.firstOrNull { it.senderUid == partner.senderUid }
+    if (existingIncoming != null) {
+      _uiState.update {
+        it.copy(
+          selectedMemberForAction = null,
+          isPrivateInboxOpen = true,
+          publicInfoBanner = "هذا العضو أرسل لك طلب مراسلة بالفعل — يمكنك قبوله من صندوق الرسائل.",
+        )
+      }
+      return
+    }
+
+    if (state.isSendingPrivateRequest) return
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isSendingPrivateRequest = true, publicErrorMessage = null) }
+      val result =
+        withContext(ioDispatcher) {
+          repository.createPrivateChatRequest(
+            currentIdentity = currentIdentity.copy(
+              displayName = state.activeDisplayName.ifBlank { currentIdentity.displayName },
+              colorKey = state.memberColorKey,
+            ),
+            partner = partner,
+          )
+        }
+      result
+        .onSuccess { req ->
+          _uiState.update { current ->
+            val mergedReqs = upsertPrivateRequest(current.privateRequests, req)
+            current.copy(
+              privateRequests = mergedReqs,
+              isSendingPrivateRequest = false,
+              selectedMemberForAction = null,
+              publicInfoBanner =
+                if (req.status == PrivateChatRequestStatus.ACCEPTED) {
+                  "المحادثة الخاصة مع ${partner.displayName} مفعّلة بالفعل."
+                } else {
+                  "تم إرسال طلب المراسلة الخاصة إلى ${partner.displayName} — بانتظار موافقته."
+                },
+            )
+          }
+          if (req.status == PrivateChatRequestStatus.ACCEPTED && !req.conversationId.isNullOrBlank()) {
+            refreshPrivateInboxAndRequests(currentIdentity.uid) { convs ->
+              convs.firstOrNull { it.id == req.conversationId }?.let { openAuthorizedPrivateConversation(it) }
+            }
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isSendingPrivateRequest = false,
+              selectedMemberForAction = null,
+              publicErrorMessage = err.message ?: "تعذر إرسال طلب المراسلة الخاصة.",
+            )
+          }
+        }
+    }
+  }
+
+  fun respondToPrivateChatRequest(request: PrivateChatRequest, accept: Boolean) {
+    val identity = _uiState.value.registeredIdentity ?: return
+    if (request.recipientUid != identity.uid) {
+      _uiState.update { it.copy(publicErrorMessage = "غير مصرح: لا يمكن الرد على الطلب إلا من المستقبل الأصلي.") }
+      return
+    }
+    if (request.status != PrivateChatRequestStatus.PENDING) return
+    if (request.id in _uiState.value.respondingRequestIds) return
+
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(respondingRequestIds = it.respondingRequestIds + request.id)
+      }
+      val result =
+        withContext(ioDispatcher) {
+          repository.respondPrivateChatRequest(requestId = request.id, accept = accept)
+        }
+      result
+        .onSuccess { updated ->
+          _uiState.update { state ->
+            val clearBanner = state.incomingLiveNotification?.requestId == updated.id
+            state.copy(
+              privateRequests = upsertPrivateRequest(state.privateRequests, updated),
+              respondingRequestIds = state.respondingRequestIds - request.id,
+              incomingLiveNotification = if (clearBanner) null else state.incomingLiveNotification,
+              publicInfoBanner =
+                if (accept) {
+                  "تمت الموافقة على طلب المراسلة مع ${request.senderName}."
+                } else {
+                  "تم رفض طلب المراسلة من ${request.senderName}."
+                },
+            )
+          }
+          if (accept) {
+            refreshPrivateInboxAndRequests(identity.uid) { convs ->
+              val targetConv =
+                convs.firstOrNull { it.id == updated.conversationId }
+                  ?: convs.firstOrNull { it.partnerUid == request.senderUid }
+              if (targetConv != null) {
+                openAuthorizedPrivateConversation(targetConv)
+              } else if (!updated.conversationId.isNullOrBlank()) {
+                val synthesized =
+                  PrivateMemberConversation(
+                    id = updated.conversationId,
+                    participantAUid = minOf(identity.uid, request.senderUid),
+                    participantBUid = maxOf(identity.uid, request.senderUid),
+                    partnerUid = request.senderUid,
+                    partnerName = request.senderName,
+                    partnerAvatarUrl = request.senderAvatarUrl,
+                    partnerColorKey = request.senderColorKey,
+                  )
+                openAuthorizedPrivateConversation(synthesized)
+              }
+            }
+          }
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              respondingRequestIds = it.respondingRequestIds - request.id,
+              publicErrorMessage = err.message ?: "تعذر معالجة طلب المراسلة.",
+            )
+          }
+        }
+    }
+  }
+
+  fun refreshPrivateInboxAndRequests(
+    uid: String? = _uiState.value.registeredIdentity?.uid,
+    onConversationsLoaded: ((List<PrivateMemberConversation>) -> Unit)? = null,
+  ) {
+    val cleanUid = uid?.trim().orEmpty()
+    if (cleanUid.isEmpty()) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoadingInbox = true) }
+      val requestsRes = withContext(ioDispatcher) { repository.fetchPrivateChatRequests(cleanUid) }
+      val inboxRes = withContext(ioDispatcher) { repository.fetchPrivateInbox(cleanUid) }
+      if (_uiState.value.registeredIdentity?.uid != cleanUid) return@launch
+      val loadedConversations = inboxRes.getOrNull()
+      _uiState.update { state ->
+        state.copy(
+          privateRequests = requestsRes.getOrElse { state.privateRequests },
+          privateConversations = loadedConversations ?: state.privateConversations,
+          isLoadingInbox = false,
+        )
+      }
+      if (loadedConversations != null) {
+        onConversationsLoaded?.invoke(loadedConversations)
+      }
+    }
+  }
+
+  fun openAuthorizedPrivateConversation(conversation: PrivateMemberConversation) {
+    val identity = _uiState.value.registeredIdentity ?: return
+    val partner =
+      PublicChatParticipant(
+        senderType = PublicChatSenderType.REGISTERED,
+        senderUid = conversation.partnerUid,
+        displayName = conversation.partnerName,
+        avatarUrl = conversation.partnerAvatarUrl,
+        colorKey = conversation.partnerColorKey,
+      )
+
+    disconnectPrivateRealtime()
+    _uiState.update {
+      it.copy(
+        isPrivateInboxOpen = false,
+        isOnlineMembersSheetOpen = false,
+        selectedMemberForAction = null,
+        activePrivatePartner = partner,
+        activePrivateConversation = conversation,
+        privateMessages = emptyList(),
+        isLoadingPrivate = true,
+        hasMoreOlderPrivate = false,
+        privateErrorMessage = null,
+        publicInfoBanner = null,
+      )
+    }
+
+    viewModelScope.launch {
+      val historyResult =
+        withContext(ioDispatcher) {
+          repository.fetchPrivateMemberMessages(
+            conversationId = conversation.id,
+            currentUid = identity.uid,
+            limit = PublicChatValidators.MAX_RETENTION_MESSAGES,
+          )
+        }
+      if (_uiState.value.activePrivateConversation?.id != conversation.id) return@launch
+
+      historyResult
+        .onSuccess { fetched ->
+          _uiState.update { current ->
+            current.copy(
+              privateMessages = mergePrivateMessages(current.privateMessages, fetched),
+              isLoadingPrivate = false,
+              hasMoreOlderPrivate = false,
+              privateErrorMessage = null,
+            )
+          }
+          // Server-confirmed read status update ONLY when conversation is actively opened
+          markActiveConversationReadOnServer(conversation.id)
+        }
+        .onFailure { err ->
+          _uiState.update {
+            it.copy(
+              isLoadingPrivate = false,
+              privateErrorMessage = err.message ?: "تعذر تحميل رسائل المحادثة الخاصة.",
+            )
+          }
+        }
+      ensurePrivateRealtimeConnected(conversation.id, identity.uid)
+    }
+  }
+
+  private fun markActiveConversationReadOnServer(conversationId: String) {
+    viewModelScope.launch {
+      val result = withContext(ioDispatcher) { repository.markPrivateConversationRead(conversationId) }
+      result.onSuccess {
+        _uiState.update { state ->
+          state.copy(
+            privateConversations =
+              state.privateConversations.map { conv ->
+                if (conv.id == conversationId) conv.copy(unreadCount = 0) else conv
+              },
+            privateMessages =
+              state.privateMessages.map { msg ->
+                if (msg.conversationId == conversationId && !msg.isFromCurrentUser && !msg.isRead) {
+                  msg.copy(isRead = true)
+                } else {
+                  msg
+                }
+              },
+          )
+        }
+      }
+    }
   }
 
   fun consumeAuthPromptForPrivateChat() {
@@ -471,83 +1051,6 @@ class PublicChatViewModel(
 
   fun clearPrivateError() {
     _uiState.update { it.copy(privateErrorMessage = null) }
-  }
-
-  private fun openPrivateChatWith(partner: PublicChatParticipant) {
-    val identity = _uiState.value.registeredIdentity ?: return
-    if (!partner.canReceivePrivateChat || partner.senderUid == identity.uid) return
-
-    disconnectPrivateRealtime()
-    _uiState.update {
-      it.copy(
-        activePrivatePartner = partner,
-        activePrivateConversation = null,
-        privateMessages = emptyList(),
-        isLoadingPrivate = true,
-        hasMoreOlderPrivate = true,
-        privateErrorMessage = null,
-        publicInfoBanner = null,
-      )
-    }
-
-    viewModelScope.launch {
-      val convResult =
-        withContext(ioDispatcher) {
-          repository.openOrCreatePrivateConversation(
-            currentIdentity = identity.copy(
-              displayName = _uiState.value.activeDisplayName.ifBlank { identity.displayName },
-            ),
-            partner = partner,
-          )
-        }
-      if (_uiState.value.registeredIdentity?.uid != identity.uid ||
-        _uiState.value.activePrivatePartner?.senderUid != partner.senderUid
-      ) {
-        return@launch
-      }
-
-      convResult
-        .onSuccess { conversation ->
-          _uiState.update { it.copy(activePrivateConversation = conversation) }
-          val historyResult =
-            withContext(ioDispatcher) {
-              repository.fetchPrivateMemberMessages(
-                conversationId = conversation.id,
-                currentUid = identity.uid,
-                limit = PRIVATE_PAGE_SIZE,
-              )
-            }
-          if (_uiState.value.activePrivateConversation?.id != conversation.id) return@onSuccess
-          historyResult
-            .onSuccess { fetched ->
-              _uiState.update { current ->
-                current.copy(
-                  privateMessages = mergePrivateMessages(current.privateMessages, fetched),
-                  isLoadingPrivate = false,
-                  hasMoreOlderPrivate = fetched.size >= PRIVATE_PAGE_SIZE,
-                  privateErrorMessage = null,
-                )
-              }
-            }
-            .onFailure { err ->
-              _uiState.update {
-                it.copy(
-                  isLoadingPrivate = false,
-                  privateErrorMessage = err.message ?: "تعذر تحميل رسائل المحادثة الخاصة.",
-                )
-              }
-            }
-          ensurePrivateRealtimeConnected(conversation.id, identity.uid)
-        }
-        .onFailure { error ->
-          _uiState.update {
-            it.copy(
-              isLoadingPrivate = false,
-              privateErrorMessage = error.message ?: "تعذر فتح المحادثة الخاصة حالياً.",
-            )
-          }
-        }
-    }
   }
 
   fun loadOlderPrivateMessages() {
@@ -572,10 +1075,11 @@ class PublicChatViewModel(
       result
         .onSuccess { older ->
           _uiState.update { current ->
+            val merged = mergePrivateMessages(older, current.privateMessages)
             current.copy(
-              privateMessages = mergePrivateMessages(older, current.privateMessages),
+              privateMessages = merged,
               isLoadingOlderPrivate = false,
-              hasMoreOlderPrivate = older.size >= OLDER_PAGE_SIZE,
+              hasMoreOlderPrivate = older.size >= OLDER_PAGE_SIZE && merged.size < PublicChatValidators.MAX_RETENTION_MESSAGES,
             )
           }
         }
@@ -632,6 +1136,17 @@ class PublicChatViewModel(
             _uiState.update { current ->
               current.copy(
                 privateMessages = mergePrivateMessages(current.privateMessages, listOf(persisted)),
+                privateConversations =
+                  current.privateConversations.map { item ->
+                    if (item.id == conv.id) {
+                      item.copy(
+                        lastMessagePreview = persisted.body.take(140),
+                        lastMessageAt = persisted.createdAt,
+                      )
+                    } else {
+                      item
+                    }
+                  },
                 privateErrorMessage = null,
               )
             }
@@ -663,6 +1178,36 @@ class PublicChatViewModel(
     }
   }
 
+  private fun buildActivePresenceMemberOrNull(): OnlineChatMember? {
+    val state = _uiState.value
+    if (!state.isPublicChatOpen) return null
+    val reg = state.registeredIdentity
+    if (reg != null) {
+      return OnlineChatMember(
+        presenceKey = "reg:${reg.uid}",
+        senderType = PublicChatSenderType.REGISTERED,
+        senderUid = reg.uid,
+        displayName = state.activeDisplayName.ifBlank { reg.displayName.ifBlank { "عضو" } },
+        avatarUrl = reg.avatarUrl,
+        colorKey = state.memberColorKey,
+        onlineAtMs = clockMs(),
+      )
+    }
+    val guest = state.guestSession
+    if (guest != null) {
+      return OnlineChatMember(
+        presenceKey = "guest:${guest.sessionId}",
+        senderType = PublicChatSenderType.GUEST,
+        guestSessionId = guest.sessionId,
+        displayName = guest.nickname,
+        avatarUrl = guest.avatarUrl,
+        colorKey = guest.colorKey,
+        onlineAtMs = clockMs(),
+      )
+    }
+    return null
+  }
+
   private fun currentPresenceKeyAndType(): Pair<String, PublicChatSenderType> {
     val reg = _uiState.value.registeredIdentity
     if (reg != null) return "reg:${reg.uid}" to PublicChatSenderType.REGISTERED
@@ -671,15 +1216,29 @@ class PublicChatViewModel(
     return ephemeralViewerKey to PublicChatSenderType.GUEST
   }
 
-  private fun updateRealtimePresence() {
-    val (key, type) = currentPresenceKeyAndType()
-    publicRealtimeHandle?.updatePresenceIdentity(key, type)
+  private fun syncActivePresenceIfInRoom() {
+    val handle = publicRealtimeHandle ?: return
+    val member = buildActivePresenceMemberOrNull()
+    if (member != null) {
+      handle.trackActiveMember(member)
+    } else {
+      handle.untrackActiveMember()
+    }
   }
 
   private fun ensurePublicRealtimeConnected() {
-    if (publicRealtimeHandle != null) return
+    if (publicRealtimeHandle != null) {
+      syncActivePresenceIfInRoom()
+      return
+    }
     val (key, type) = currentPresenceKeyAndType()
-    val handle = repository.openPublicRealtime(presenceKey = key, senderType = type) ?: return
+    val activeMember = buildActivePresenceMemberOrNull()
+    val handle =
+      repository.openPublicRealtime(
+        presenceKey = key,
+        senderType = type,
+        initialActiveMember = activeMember,
+      ) ?: return
     publicRealtimeHandle = handle
 
     val stateJob =
@@ -688,10 +1247,24 @@ class PublicChatViewModel(
           _uiState.update { it.copy(connectionState = connState) }
         }
       }
-    val presenceJob =
+    val presenceCountJob =
       viewModelScope.launch {
         handle.onlineCount.collect { count ->
           _uiState.update { it.copy(onlineCount = count) }
+        }
+      }
+    val presenceMembersJob =
+      viewModelScope.launch {
+        handle.onlineMembers.collect { members ->
+          _uiState.update { current ->
+            val syncedCount =
+              if (handle.onlineCount.value == null && members.isEmpty()) {
+                current.onlineCount
+              } else {
+                members.size
+              }
+            current.copy(onlineMembers = members, onlineCount = syncedCount)
+          }
         }
       }
     val messagesJob =
@@ -706,9 +1279,10 @@ class PublicChatViewModel(
       viewModelScope.launch {
         handle.reconnectedEvents.collect {
           loadRecentPublicMessages(isRefresh = true)
+          syncActivePresenceIfInRoom()
         }
       }
-    publicRealtimeCollectorJobs = listOf(stateJob, presenceJob, messagesJob, reconnectJob)
+    publicRealtimeCollectorJobs = listOf(stateJob, presenceCountJob, presenceMembersJob, messagesJob, reconnectJob)
   }
 
   private fun disconnectPublicRealtime() {
@@ -720,8 +1294,141 @@ class PublicChatViewModel(
       it.copy(
         connectionState = RealtimeConnectionState.DISCONNECTED,
         onlineCount = null,
+        onlineMembers = emptyList(),
       )
     }
+  }
+
+  private fun ensureUserInboxRealtimeConnected(currentUid: String) {
+    if (inboxRealtimeHandle != null) return
+    val handle = repository.openUserInboxRealtime(currentUid) ?: return
+    inboxRealtimeHandle = handle
+
+    val reqJob =
+      viewModelScope.launch {
+        handle.requestEvents.collect { req ->
+          val uid = _uiState.value.registeredIdentity?.uid ?: return@collect
+          _uiState.update { state ->
+            val nextReqs = upsertPrivateRequest(state.privateRequests, req)
+            val liveNotif =
+              when {
+                req.recipientUid == uid && req.status == PrivateChatRequestStatus.PENDING ->
+                  ChatNotificationItem(
+                    id = "req_${req.id}",
+                    recipientUid = uid,
+                    actorUid = req.senderUid,
+                    actorName = req.senderName,
+                    kind = "PRIVATE_REQUEST",
+                    title = "طلب مراسلة خاصة",
+                    body = "لديك طلب مراسلة خاصة من ${req.senderName}.",
+                    requestId = req.id,
+                    createdAt = req.createdAt,
+                  )
+                req.senderUid == uid && req.status == PrivateChatRequestStatus.ACCEPTED ->
+                  ChatNotificationItem(
+                    id = "req_acc_${req.id}",
+                    recipientUid = uid,
+                    actorUid = req.recipientUid,
+                    actorName = req.recipientName,
+                    kind = "REQUEST_ACCEPTED",
+                    title = "تم قبول طلب المراسلة",
+                    body = "وافق ${req.recipientName} على طلب المراسلة الخاصة.",
+                    requestId = req.id,
+                    conversationId = req.conversationId,
+                    createdAt = req.respondedAt ?: req.createdAt,
+                  )
+                req.senderUid == uid && req.status == PrivateChatRequestStatus.REJECTED ->
+                  ChatNotificationItem(
+                    id = "req_rej_${req.id}",
+                    recipientUid = uid,
+                    actorUid = req.recipientUid,
+                    actorName = req.recipientName,
+                    kind = "REQUEST_REJECTED",
+                    title = "تم رفض طلب المراسلة",
+                    body = "اعتذر ${req.recipientName} عن قبول طلب المراسلة الخاصة.",
+                    requestId = req.id,
+                    createdAt = req.respondedAt ?: req.createdAt,
+                  )
+                else -> state.incomingLiveNotification
+              }
+            state.copy(
+              privateRequests = nextReqs,
+              incomingLiveNotification = liveNotif,
+            )
+          }
+          if (req.status == PrivateChatRequestStatus.ACCEPTED) {
+            refreshPrivateInboxAndRequests(uid)
+          }
+        }
+      }
+
+    val notifJob =
+      viewModelScope.launch {
+        handle.notificationEvents.collect { notif ->
+          _uiState.update { state ->
+            state.copy(incomingLiveNotification = notif)
+          }
+        }
+      }
+
+    val msgJob =
+      viewModelScope.launch {
+        handle.privateMessageEvents.collect { msg ->
+          val state = _uiState.value
+          val isOpenConv = state.activePrivateConversation?.id == msg.conversationId
+          if (isOpenConv) {
+            _uiState.update { current ->
+              current.copy(
+                privateMessages = mergePrivateMessages(current.privateMessages, listOf(msg)),
+              )
+            }
+            if (!msg.isFromCurrentUser && !msg.isRead) {
+              markActiveConversationReadOnServer(msg.conversationId)
+            }
+          } else {
+            // Arrived while conversation is NOT open -> NEVER mark read automatically; update unread badge!
+            val exists = state.privateConversations.any { it.id == msg.conversationId }
+            if (exists) {
+              _uiState.update { current ->
+                current.copy(
+                  privateConversations =
+                    current.privateConversations.map { conv ->
+                      if (conv.id == msg.conversationId) {
+                        val nextUnread =
+                          if (!msg.isFromCurrentUser && !msg.isRead) conv.unreadCount + 1 else conv.unreadCount
+                        conv.copy(
+                          lastMessagePreview = msg.body.take(140),
+                          lastMessageAt = msg.createdAt,
+                          unreadCount = nextUnread,
+                        )
+                      } else {
+                        conv
+                      }
+                    }.sortedByDescending { it.lastMessageAt },
+                )
+              }
+            } else {
+              refreshPrivateInboxAndRequests(state.registeredIdentity?.uid)
+            }
+          }
+        }
+      }
+
+    val reconnectJob =
+      viewModelScope.launch {
+        handle.reconnectedEvents.collect {
+          refreshPrivateInboxAndRequests(_uiState.value.registeredIdentity?.uid)
+        }
+      }
+
+    inboxRealtimeCollectorJobs = listOf(reqJob, notifJob, msgJob, reconnectJob)
+  }
+
+  private fun disconnectUserInboxRealtime() {
+    inboxRealtimeCollectorJobs.forEach { it.cancel() }
+    inboxRealtimeCollectorJobs = emptyList()
+    inboxRealtimeHandle?.close()
+    inboxRealtimeHandle = null
   }
 
   private fun ensurePrivateRealtimeConnected(conversationId: String, currentUid: String) {
@@ -744,6 +1451,9 @@ class PublicChatViewModel(
                 privateMessages = mergePrivateMessages(current.privateMessages, listOf(incoming)),
               )
             }
+            if (!incoming.isFromCurrentUser && !incoming.isRead) {
+              markActiveConversationReadOnServer(conversationId)
+            }
           }
         }
       }
@@ -755,13 +1465,14 @@ class PublicChatViewModel(
           if (conv.id != conversationId) return@collect
           val refreshed =
             withContext(ioDispatcher) {
-              repository.fetchPrivateMemberMessages(conv.id, uid, limit = PRIVATE_PAGE_SIZE)
+              repository.fetchPrivateMemberMessages(conv.id, uid, limit = PublicChatValidators.MAX_RETENTION_MESSAGES)
             }
           refreshed.onSuccess { list ->
             if (_uiState.value.activePrivateConversation?.id == conv.id) {
               _uiState.update { current ->
                 current.copy(privateMessages = mergePrivateMessages(current.privateMessages, list))
               }
+              markActiveConversationReadOnServer(conv.id)
             }
           }
         }
@@ -778,8 +1489,19 @@ class PublicChatViewModel(
 
   override fun onCleared() {
     disconnectPrivateRealtime()
+    disconnectUserInboxRealtime()
     disconnectPublicRealtime()
     super.onCleared()
+  }
+
+  private fun upsertPrivateRequest(
+    existing: List<PrivateChatRequest>,
+    item: PrivateChatRequest,
+  ): List<PrivateChatRequest> {
+    val map = LinkedHashMap<String, PrivateChatRequest>(existing.size + 1)
+    existing.forEach { map[it.id] = it }
+    map[item.id] = item
+    return map.values.sortedByDescending { it.createdAt }
   }
 
   private fun mergePublicMessages(
@@ -802,7 +1524,12 @@ class PublicChatViewModel(
         if (nonce != null) seenNonces.add(nonce)
       }
     }
-    return byId.values.sortedWith(compareBy<PublicChatMessage> { it.createdAt }.thenBy { it.id })
+    val sorted = byId.values.sortedWith(compareBy<PublicChatMessage> { it.createdAt }.thenBy { it.id })
+    return if (sorted.size > PublicChatValidators.MAX_RETENTION_MESSAGES) {
+      sorted.takeLast(PublicChatValidators.MAX_RETENTION_MESSAGES)
+    } else {
+      sorted
+    }
   }
 
   private fun mergePrivateMessages(
@@ -813,34 +1540,42 @@ class PublicChatViewModel(
     val byId = LinkedHashMap<String, PrivateMemberMessage>(first.size + second.size)
     val seenNonces = HashSet<String>()
     (first + second).forEach { msg ->
-      if (byId.containsKey(msg.id)) {
+      val existingById = byId[msg.id]
+      if (existingById != null) {
         byId[msg.id] = msg
       } else {
         val nonce = msg.clientNonce?.takeIf { it.isNotBlank() }
-        if (nonce != null && nonce in seenNonces) return@forEach
+        if (nonce != null && nonce in seenNonces) {
+          return@forEach
+        }
         byId[msg.id] = msg
         if (nonce != null) seenNonces.add(nonce)
       }
     }
-    return byId.values.sortedWith(compareBy<PrivateMemberMessage> { it.createdAt }.thenBy { it.id })
+    val sorted = byId.values.sortedWith(compareBy<PrivateMemberMessage> { it.createdAt }.thenBy { it.id })
+    return if (sorted.size > PublicChatValidators.MAX_RETENTION_MESSAGES) {
+      sorted.takeLast(PublicChatValidators.MAX_RETENTION_MESSAGES)
+    } else {
+      sorted
+    }
   }
 
   companion object {
-    const val PRIVATE_CHAT_AUTH_PROMPT = "للدردشة الخاصة مع الأعضاء، يرجى تسجيل الدخول أو إنشاء حساب أولاً."
-    private const val PAGE_SIZE = 40
-    private const val PRIVATE_PAGE_SIZE = 50
-    private const val OLDER_PAGE_SIZE = 30
-    private const val MIN_SEND_INTERVAL_MS = 1_000L
-    private const val DUPLICATE_GUARD_MS = 10_000L
+    private const val OLDER_PAGE_SIZE = 20
+    private const val MIN_SEND_INTERVAL_MS = 1_200L
+    private const val DUPLICATE_GUARD_MS = 15_000L
+    const val GUEST_REGISTER_REMINDER =
+      "قم بالتسجيل في تطبيق تعارف للتمكن من حفظ اسمك وصورتك الرمزية في الدردشة وعدم إدخالهما في كل مرة."
+    const val PRIVATE_CHAT_AUTH_PROMPT =
+      "للدردشة الخاصة مع الأعضاء، يرجى تسجيل الدخول أو إنشاء حساب أولاً."
 
-    fun factory(context: Context): ViewModelProvider.Factory =
+    fun factory(appContext: Context): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-          val appContext = context.applicationContext
           return PublicChatViewModel(
-            repository = SupabasePublicChatRepository(),
-            guestSessionStore = ChatGuestSessionManager(appContext),
+            repository = SupabasePublicChatRepository(appContext = appContext.applicationContext),
+            guestSessionStore = ChatGuestSessionManager(appContext.applicationContext),
           ) as T
         }
       }
