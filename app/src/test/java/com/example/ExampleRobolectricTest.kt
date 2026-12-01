@@ -109,7 +109,7 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("search_filter_button").assertIsDisplayed()
     composeTestRule.onNodeWithTag("filter_chip_favorites").assertIsDisplayed()
     composeTestRule.onNodeWithTag("last_updated_label").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("app_promo_banner").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("public_chat_preview").assertIsDisplayed()
     composeTestRule.onNodeWithTag("ticker_bar").assertIsDisplayed()
     composeTestRule.onNodeWithText("أحمد").assertIsDisplayed()
     composeTestRule.onNodeWithText("سارة").assertIsDisplayed()

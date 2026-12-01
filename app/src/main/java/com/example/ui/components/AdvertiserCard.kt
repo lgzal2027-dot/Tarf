@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -246,6 +248,7 @@ fun AdvertiserCard(
   ad: AdvertiserAd,
   isFavorite: Boolean,
   isOwner: Boolean = false,
+  unreadSendersCount: Int = 0,
   onToggleFavorite: () -> Unit,
   onCardClick: () -> Unit,
   onSocialClick: (SocialLink) -> Unit,
@@ -461,56 +464,123 @@ fun AdvertiserCard(
       )
     }
 
-    // Half-in / half-out floating action pill centered along the bottom edge
-    val bottomPillGradient =
-      if (isOwner) {
-        listOf(PromoPurpleGlow, CyanFrameStart)
-      } else {
-        listOf(Color(0xFF9333EA), Color(0xFFC026D3), VibrantPink)
-      }
-    val bottomPillShadowColor = if (isOwner) CyanFrameStart else PromoPurpleGlow
+    // Half-in / half-out floating action bar centered along the bottom edge
+    val chatPillGradient = listOf(Color(0xFF9333EA), Color(0xFFC026D3), VibrantPink)
+    val ownerEditGradient = listOf(PromoPurpleGlow, CyanFrameStart)
 
     Row(
       modifier =
         Modifier
           .align(Alignment.BottomCenter)
           .zIndex(2f)
-          .fillMaxWidth(0.74f)
-          .height(34.dp)
-          .shadow(
-            elevation = 14.dp,
-            shape = CircleShape,
-            ambientColor = bottomPillShadowColor.copy(alpha = 0.65f),
-            spotColor = bottomPillShadowColor.copy(alpha = 0.65f),
-          )
-          .clip(CircleShape)
-          .background(Brush.horizontalGradient(colors = bottomPillGradient))
-          .border(width = 1.dp, color = Color.White.copy(alpha = 0.25f), shape = CircleShape)
-          .clickable(role = Role.Button) {
-            if (isOwner) onCardClick() else onOpenChat(ad)
-          }
-          .padding(horizontal = 12.dp)
-          .testTag(if (isOwner) "manage_card_button_${ad.id}" else "chat_button_${ad.id}"),
+          .fillMaxWidth(if (isOwner) 0.86f else 0.74f),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.Center,
+      horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
-      Icon(
-        imageVector = if (isOwner) Icons.Filled.Edit else TarfIcons.Chat,
-        contentDescription = null,
-        tint = Color.White,
-        modifier = Modifier.size(14.dp),
-      )
-      Spacer(modifier = Modifier.width(6.dp))
-      Text(
-        text = if (isOwner) "إدارة بطاقتك" else "الدردشة",
-        maxLines = 1,
-        style =
-          MaterialTheme.typography.labelLarge.copy(
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-          ),
-      )
+      Box(
+        modifier = Modifier.weight(1f),
+        contentAlignment = Alignment.Center,
+      ) {
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .height(34.dp)
+              .shadow(
+                elevation = 14.dp,
+                shape = CircleShape,
+                ambientColor = PromoPurpleGlow.copy(alpha = 0.65f),
+                spotColor = PromoPurpleGlow.copy(alpha = 0.65f),
+              )
+              .clip(CircleShape)
+              .background(Brush.horizontalGradient(colors = chatPillGradient))
+              .border(width = 1.dp, color = Color.White.copy(alpha = 0.25f), shape = CircleShape)
+              .clickable(role = Role.Button) { onOpenChat(ad) }
+              .padding(horizontal = 12.dp)
+              .testTag("chat_button_${ad.id}"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.Center,
+        ) {
+          Icon(
+            imageVector = TarfIcons.Chat,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(14.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = "الدردشة",
+            maxLines = 1,
+            style =
+              MaterialTheme.typography.labelLarge.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+              ),
+          )
+        }
+
+        if (unreadSendersCount > 0) {
+          val badgeText = if (unreadSendersCount > 99) "99+" else unreadSendersCount.toString()
+          Box(
+            modifier =
+              Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 4.dp, y = (-7).dp)
+                .defaultMinSize(minWidth = 21.dp, minHeight = 21.dp)
+                .shadow(
+                  elevation = 8.dp,
+                  shape = CircleShape,
+                  ambientColor = Color(0xFFEF4444).copy(alpha = 0.8f),
+                  spotColor = Color(0xFFEF4444).copy(alpha = 0.8f),
+                )
+                .clip(CircleShape)
+                .background(Color(0xFFEF4444))
+                .border(width = 1.5.dp, color = Color.White, shape = CircleShape)
+                .padding(horizontal = 5.dp)
+                .testTag("chat_unread_badge_${ad.id}"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = badgeText,
+              maxLines = 1,
+              style =
+                MaterialTheme.typography.labelSmall.copy(
+                  fontSize = 10.sp,
+                  fontWeight = FontWeight.ExtraBold,
+                  color = Color.White,
+                ),
+            )
+          }
+        }
+      }
+
+      if (isOwner) {
+        Box(
+          modifier =
+            Modifier
+              .size(34.dp)
+              .shadow(
+                elevation = 12.dp,
+                shape = CircleShape,
+                ambientColor = CyanFrameStart.copy(alpha = 0.65f),
+                spotColor = CyanFrameStart.copy(alpha = 0.65f),
+              )
+              .clip(CircleShape)
+              .background(Brush.horizontalGradient(colors = ownerEditGradient))
+              .border(width = 1.dp, color = Color.White.copy(alpha = 0.3f), shape = CircleShape)
+              .clickable(role = Role.Button, onClick = onCardClick)
+              .testTag("manage_card_button_${ad.id}"),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Edit,
+            contentDescription = "إدارة بطاقتك",
+            tint = Color.White,
+            modifier = Modifier.size(15.dp),
+          )
+        }
+      }
     }
   }
 }

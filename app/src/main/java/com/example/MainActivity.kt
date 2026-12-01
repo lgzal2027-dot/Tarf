@@ -49,6 +49,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -70,6 +71,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.auth.AuthUiState
@@ -78,6 +82,12 @@ import com.example.data.SupabaseAdsRepository
 import com.example.header.HeaderSettingsUiState
 import com.example.header.HeaderSettingsViewModel
 import com.example.model.SocialLink
+import com.example.publicchat.PublicChatFullScreenOverlay
+import com.example.publicchat.PublicChatNicknameDialog
+import com.example.publicchat.PublicChatPreview
+import com.example.publicchat.PublicChatUiState
+import com.example.publicchat.PublicChatViewModel
+import com.example.publicchat.RegisteredChatIdentity
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import androidx.compose.foundation.layout.Row
@@ -90,7 +100,6 @@ import com.example.ui.components.AccountAuthModal
 import com.example.ui.components.AdminControlCenterModal
 import com.example.ui.components.AdminHeaderStudioModal
 import com.example.ui.components.AdvertiserCard
-import com.example.ui.components.AppPromoBanner
 import com.example.ui.components.AuthTopNotificationBanner
 import com.example.ui.components.ConnectSheet
 import com.example.ui.components.DirectChatModal
@@ -99,6 +108,8 @@ import com.example.ui.components.HeaderCard
 import com.example.ui.components.PromoFeaturesModal
 import com.example.ui.components.RegisterModal
 import com.example.ui.components.TickerBar
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.example.ui.theme.CyanFrameStart
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassSurface
@@ -130,6 +141,8 @@ class MainActivity : ComponentActivity() {
             viewModel(factory = HeaderSettingsViewModel.factory(appContext))
           val adminControlViewModel: AdminControlViewModel =
             viewModel(factory = AdminControlViewModel.factory(appContext, supabaseRepository))
+          val publicChatViewModel: PublicChatViewModel =
+            viewModel(factory = PublicChatViewModel.factory(appContext))
           LaunchedEffect(supabaseRepository, adminControlViewModel) {
             supabaseRepository.extraAllowedPlatformsProvider = {
               adminControlViewModel.uiState.value.publishedCardPolicy.extraPlatforms
@@ -140,6 +153,7 @@ class MainActivity : ComponentActivity() {
             authViewModel = authViewModel,
             headerSettingsViewModel = headerSettingsViewModel,
             adminControlViewModel = adminControlViewModel,
+            publicChatViewModel = publicChatViewModel,
           )
         }
       }
@@ -154,6 +168,7 @@ fun TaarufMainScreen(
   authViewModel: AuthViewModel? = null,
   headerSettingsViewModel: HeaderSettingsViewModel? = null,
   adminControlViewModel: AdminControlViewModel? = null,
+  publicChatViewModel: PublicChatViewModel? = null,
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val authUiState =
@@ -162,14 +177,23 @@ fun TaarufMainScreen(
     headerSettingsViewModel?.uiState?.collectAsStateWithLifecycle()?.value ?: HeaderSettingsUiState()
   val adminUiState =
     adminControlViewModel?.uiState?.collectAsStateWithLifecycle()?.value ?: AdminControlUiState()
+  val publicChatUiState =
+    publicChatViewModel?.uiState?.collectAsStateWithLifecycle()?.value
+      ?: PublicChatUiState(isInitialLoading = false)
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val uriHandler = LocalUriHandler.current
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
   val pullToRefreshState = rememberPullToRefreshState()
   var activeAuthPrompt by remember { mutableStateOf<String?>(null) }
 
-  LaunchedEffect(authViewModel, authUiState.currentUser?.uid, authUiState.currentUser?.isAdmin) {
+  LaunchedEffect(
+    authViewModel,
+    authUiState.currentUser?.uid,
+    authUiState.currentUser?.isAdmin,
+    authUiState.currentUser?.displayName,
+  ) {
     if (authViewModel != null) {
       if (authUiState.currentUser != null) {
         activeAuthPrompt = null
@@ -177,6 +201,7 @@ fun TaarufMainScreen(
       viewModel.onUserSessionChanged(
         uid = authUiState.currentUser?.uid,
         isAdmin = authUiState.currentUser?.isAdmin == true,
+        displayName = authUiState.currentUser?.displayName,
       )
     }
   }
@@ -191,6 +216,61 @@ fun TaarufMainScreen(
 
   LaunchedEffect(adminControlViewModel, authUiState.currentUser) {
     adminControlViewModel?.onSessionChanged(authUiState.currentUser)
+  }
+
+  DisposableEffect(lifecycleOwner, publicChatViewModel) {
+    if (publicChatViewModel == null) {
+      onDispose {}
+    } else {
+      val observer =
+        LifecycleEventObserver { _, event ->
+          when (event) {
+            Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME ->
+              publicChatViewModel.setForegroundActive(true)
+            Lifecycle.Event.ON_STOP ->
+              publicChatViewModel.setForegroundActive(false)
+            else -> Unit
+          }
+        }
+      lifecycleOwner.lifecycle.addObserver(observer)
+      if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        publicChatViewModel.setForegroundActive(true)
+      }
+      onDispose {
+        lifecycleOwner.lifecycle.removeObserver(observer)
+        publicChatViewModel.setForegroundActive(false)
+      }
+    }
+  }
+
+  LaunchedEffect(
+    publicChatViewModel,
+    authUiState.currentUser?.uid,
+    authUiState.currentUser?.displayName,
+    authUiState.currentUser?.isAdmin,
+  ) {
+    val chatVm = publicChatViewModel ?: return@LaunchedEffect
+    val user = authUiState.currentUser
+    if (user == null) {
+      chatVm.onAuthSessionChanged(null)
+    } else {
+      val photoUrl = runCatching { Firebase.auth.currentUser?.photoUrl?.toString() }.getOrNull()
+      chatVm.onAuthSessionChanged(
+        RegisteredChatIdentity(
+          uid = user.uid,
+          displayName = user.displayName,
+          avatarUrl = photoUrl,
+          isAdmin = user.isAdmin,
+        ),
+      )
+    }
+  }
+
+  LaunchedEffect(publicChatUiState.authPromptForPrivateChat) {
+    val prompt = publicChatUiState.authPromptForPrivateChat ?: return@LaunchedEffect
+    publicChatViewModel?.consumeAuthPromptForPrivateChat()
+    activeAuthPrompt = prompt
+    authViewModel?.openAccountModal()
   }
 
   LaunchedEffect(uiState.authPromptMessage) {
@@ -208,6 +288,7 @@ fun TaarufMainScreen(
 
   val triggerRefresh: () -> Unit = {
     adminControlViewModel?.loadPublishedDesign()
+    publicChatViewModel?.loadRecentPublicMessages(isRefresh = true)
     viewModel.refreshFeed {
       scope.launch {
         snackbarHostState.showSnackbar("تم تحديث القائمة بنجاح")
@@ -279,7 +360,6 @@ fun TaarufMainScreen(
             .fillMaxSize()
             .widthIn(max = 600.dp),
       ) {
-        val promoHeight = (maxHeight * 0.22f).coerceIn(156.dp, 210.dp)
         val filteredAds = uiState.filteredAds
         val hasActiveFilterOrSearch =
           uiState.selectedFilter != null || uiState.searchQuery.trim().isNotEmpty()
@@ -367,10 +447,11 @@ fun TaarufMainScreen(
               )
             }
 
-            item(span = { GridItemSpan(maxLineSpan) }, key = "promo_banner") {
-              AppPromoBanner(
-                onExploreClick = viewModel::openPromoModal,
-                bannerHeight = promoHeight,
+            item(span = { GridItemSpan(maxLineSpan) }, key = "public_chat_preview") {
+              PublicChatPreview(
+                uiState = publicChatUiState,
+                onEnterChatClick = { publicChatViewModel?.onEnterPublicChatClicked() },
+                onRetryLoad = { publicChatViewModel?.loadRecentPublicMessages(isRefresh = true) },
               )
             }
 
@@ -412,6 +493,7 @@ fun TaarufMainScreen(
                           ad = ad,
                           isFavorite = ad.id in uiState.favoriteAdIds,
                           isOwner = ad.isOwnedBy(currentUserUid),
+                          unreadSendersCount = uiState.unreadSendersCountByAdId[ad.id] ?: 0,
                           extraAllowedPlatforms = extraAllowedPlatforms,
                           onToggleFavorite = { viewModel.toggleFavorite(ad.id) },
                           onCardClick = { viewModel.openConnectSheet(ad) },
@@ -482,6 +564,7 @@ fun TaarufMainScreen(
                     ad = ad,
                     isFavorite = ad.id in uiState.favoriteAdIds,
                     isOwner = ad.isOwnedBy(currentUserUid),
+                    unreadSendersCount = uiState.unreadSendersCountByAdId[ad.id] ?: 0,
                     extraAllowedPlatforms = extraAllowedPlatforms,
                     onToggleFavorite = { viewModel.toggleFavorite(ad.id) },
                     onCardClick = { viewModel.openConnectSheet(ad) },
@@ -582,15 +665,53 @@ fun TaarufMainScreen(
   }
 
   uiState.selectedChatAd?.let { chatAd ->
+    val activePartnerUid = uiState.selectedChatPartnerUid
     DirectChatModal(
       ad = chatAd,
       messages = uiState.chatMessagesByAdId[chatAd.id].orEmpty(),
       isLoading = uiState.isLoadingChat,
       isSending = uiState.isSendingMessage,
       errorMessage = uiState.chatErrorMessage,
+      isOwner = chatAd.isOwnedBy(currentUserUid),
+      threads = uiState.chatThreadsByAdId[chatAd.id].orEmpty(),
+      selectedPartnerUid = activePartnerUid,
+      isPartnerBlocked = activePartnerUid != null && activePartnerUid in uiState.blockedUserUids,
+      isBlockedByPartner = activePartnerUid != null && activePartnerUid in uiState.blockedByOtherUids,
+      isActionBusy = uiState.isChatActionBusy,
+      onSelectPartner = viewModel::selectChatPartner,
+      onDeleteThread = viewModel::deleteActiveChatThread,
+      onToggleBlockPartner = viewModel::toggleBlockActiveChatPartner,
       onClearError = viewModel::clearChatError,
       onSendMessage = { text, onSent -> viewModel.sendChatMessage(chatAd.id, text, onSent) },
       onDismiss = viewModel::closeChatModal,
+    )
+  }
+
+  if (publicChatUiState.isNicknameDialogOpen && publicChatViewModel != null) {
+    PublicChatNicknameDialog(
+      nicknameInput = publicChatUiState.nicknameInput,
+      isRegisteredUser = publicChatUiState.isRegisteredUser,
+      errorMessage = publicChatUiState.nicknameError,
+      isConfirming = publicChatUiState.isConfirmingNickname,
+      onNicknameChange = publicChatViewModel::updateNicknameInput,
+      onConfirm = publicChatViewModel::confirmNicknameAndEnterChat,
+      onDismiss = publicChatViewModel::dismissNicknameDialog,
+    )
+  }
+
+  if (publicChatUiState.isPublicChatOpen && !authUiState.isAccountModalOpen && publicChatViewModel != null) {
+    PublicChatFullScreenOverlay(
+      uiState = publicChatUiState,
+      onSendPublicMessage = { text, onSent -> publicChatViewModel.sendPublicMessage(text, onSent) },
+      onLoadOlderPublic = publicChatViewModel::loadOlderPublicMessages,
+      onRetryPublic = { publicChatViewModel.loadRecentPublicMessages(isRefresh = true) },
+      onParticipantClick = publicChatViewModel::onParticipantClicked,
+      onClearPublicBanner = publicChatViewModel::clearPublicMessagesBanner,
+      onClosePublicChat = publicChatViewModel::closePublicChat,
+      onSendPrivateMessage = { text, onSent -> publicChatViewModel.sendPrivateMessage(text, onSent) },
+      onLoadOlderPrivate = publicChatViewModel::loadOlderPrivateMessages,
+      onClearPrivateError = publicChatViewModel::clearPrivateError,
+      onClosePrivateChat = publicChatViewModel::closePrivateChat,
     )
   }
 
@@ -601,6 +722,9 @@ fun TaarufMainScreen(
         promptMessage = activeAuthPrompt,
         onDismiss = {
           activeAuthPrompt = null
+          if (authUiState.currentUser == null) {
+            publicChatViewModel?.clearPendingPrivatePartner()
+          }
           authViewModel.closeAccountModal()
         },
         onSignInWithGoogle = authViewModel::signInWithGoogle,

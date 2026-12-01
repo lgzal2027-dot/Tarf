@@ -34,6 +34,32 @@ data class ChatMessageItem(
   val id: String,
   val text: String,
   val isFromUser: Boolean,
+  val senderUid: String = "",
+  val recipientUid: String = "",
+  val senderName: String = "",
+  val isRead: Boolean = false,
+  val createdAt: String = "",
+)
+
+data class ChatThreadSummary(
+  val adId: String,
+  val partnerUid: String,
+  val partnerName: String,
+  val totalMessagesCount: Int = 0,
+  val unreadCount: Int = 0,
+  val lastMessageText: String = "",
+  val lastMessageTimestamp: String = "",
+  val isBlockedByMe: Boolean = false,
+  val isBlockedByPartner: Boolean = false,
+) {
+  val isBlocked: Boolean
+    get() = isBlockedByMe || isBlockedByPartner
+}
+
+data class ChatUserSummaries(
+  val threadsByAdId: Map<String, List<ChatThreadSummary>> = emptyMap(),
+  val blockedByMeUids: Set<String> = emptySet(),
+  val blockedByOtherUids: Set<String> = emptySet(),
 )
 
 data class MainUiState(
@@ -49,6 +75,7 @@ data class MainUiState(
   val registerSubmitError: String? = null,
   val isLoadingChat: Boolean = false,
   val isSendingMessage: Boolean = false,
+  val isChatActionBusy: Boolean = false,
   val chatErrorMessage: String? = null,
   val feedErrorMessage: String? = null,
   val errorMessage: String? = null,
@@ -59,7 +86,13 @@ data class MainUiState(
   val isPromoModalOpen: Boolean = false,
   val selectedAdForConnect: AdvertiserAd? = null,
   val selectedChatAd: AdvertiserAd? = null,
+  val selectedChatPartnerUid: String? = null,
   val chatMessagesByAdId: Map<String, List<ChatMessageItem>> = emptyMap(),
+  val chatMessagesByThreadKey: Map<String, List<ChatMessageItem>> = emptyMap(),
+  val chatThreadsByAdId: Map<String, List<ChatThreadSummary>> = emptyMap(),
+  val unreadSendersCountByAdId: Map<String, Int> = emptyMap(),
+  val blockedUserUids: Set<String> = emptySet(),
+  val blockedByOtherUids: Set<String> = emptySet(),
 ) {
   val filteredAds: List<AdvertiserAd>
     get() {
@@ -89,6 +122,7 @@ class MainViewModel(
   private val repository: AdsCloudRepository,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val chatPollIntervalMs: Long = 3_000L,
+  private val chatSummaryPollIntervalMs: Long = 15_000L,
 ) : ViewModel() {
 
   private val _uiState = MutableStateFlow(MainUiState())
@@ -96,12 +130,14 @@ class MainViewModel(
 
   private var loadAdsJob: Job? = null
   private var chatPollingJob: Job? = null
+  private var chatSummariesPollingJob: Job? = null
   private val submitMutex = Mutex()
 
   private var approvedDefaultGlowTheme: CardGlowTheme = CardGlowTheme.PURPLE
   private var approvedDefaultFrameStyle: CardFrameStyle = CardFrameStyle.GLOW
   private var extraAllowedPlatforms: List<CustomSocialPlatformRule> = emptyList()
   private var isCurrentUserAdmin: Boolean = false
+  private var currentUserDisplayName: String = ""
 
   init {
     loadAds(isPullRefresh = false)
@@ -114,20 +150,37 @@ class MainViewModel(
     extraAllowedPlatforms = clean.extraPlatforms
   }
 
-  fun onUserSessionChanged(uid: String?, isAdmin: Boolean = false) {
+  fun onUserSessionChanged(
+    uid: String?,
+    isAdmin: Boolean = false,
+    displayName: String? = null,
+  ) {
     isCurrentUserAdmin = isAdmin && !uid.isNullOrBlank()
+    if (!displayName.isNullOrBlank()) {
+      currentUserDisplayName = displayName.trim()
+    } else if (uid.isNullOrBlank()) {
+      currentUserDisplayName = ""
+    }
     val previousUid = _uiState.value.currentUserUid
     if (previousUid == uid) return
 
     if (uid.isNullOrBlank()) {
       stopChatPolling()
+      stopChatSummariesPolling()
       _uiState.update {
         it.copy(
           currentUserUid = null,
           favoriteAdIds = emptySet(),
           chatMessagesByAdId = emptyMap(),
+          chatMessagesByThreadKey = emptyMap(),
+          chatThreadsByAdId = emptyMap(),
+          unreadSendersCountByAdId = emptyMap(),
+          blockedUserUids = emptySet(),
+          blockedByOtherUids = emptySet(),
           selectedChatAd = null,
+          selectedChatPartnerUid = null,
           isLoadingChat = false,
+          isChatActionBusy = false,
           chatErrorMessage = null,
           isDeletingAd = false,
           isRegisterModalOpen = false,
@@ -140,6 +193,8 @@ class MainViewModel(
 
     _uiState.update { it.copy(currentUserUid = uid) }
     loadFavorites(uid)
+    refreshChatSummaries(uid)
+    startChatSummariesPolling(uid)
     val state = _uiState.value
     if (state.ads.isEmpty() && state.feedErrorMessage != null && !state.isLoadingAds) {
       loadAds(isPullRefresh = false)
@@ -188,7 +243,10 @@ class MainViewModel(
                 selectedChatAd = updatedChat,
               )
             }
-            _uiState.value.currentUserUid?.let { loadFavorites(it) }
+            _uiState.value.currentUserUid?.let { uid ->
+              loadFavorites(uid)
+              refreshChatSummaries(uid)
+            }
             onComplete?.invoke()
           }
           .onFailure { error ->
@@ -380,51 +438,377 @@ class MainViewModel(
       }
       return
     }
-    if (ad.ownerUid == uid) {
-      _uiState.update {
-        it.copy(
+
+    val isOwner = ad.ownerUid == uid
+    if (isOwner) {
+      val existingThreads = _uiState.value.chatThreadsByAdId[ad.id].orEmpty()
+      val initialPartner = pickDefaultPartnerUid(existingThreads)
+      val initialCached =
+        if (initialPartner != null) {
+          _uiState.value.chatMessagesByThreadKey[threadKey(ad.id, initialPartner)].orEmpty()
+        } else {
+          emptyList()
+        }
+      _uiState.update { state ->
+        state.copy(
+          selectedChatAd = ad,
+          selectedChatPartnerUid = initialPartner,
           selectedAdForConnect = null,
-          errorMessage = "لا يمكنك مراسلة نفسك.",
+          chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to initialCached),
+          isLoadingChat = true,
+          chatErrorMessage = null,
         )
+      }
+
+      if (initialPartner != null) {
+        startChatPolling(ad = ad, currentUid = uid, partnerUid = initialPartner)
+        markThreadAsRead(adId = ad.id, currentUid = uid, partnerUid = initialPartner)
+      }
+
+      viewModelScope.launch {
+        val result = withContext(ioDispatcher) { repository.fetchChatSummariesForUser(uid) }
+        if (_uiState.value.currentUserUid != uid) return@launch
+        result
+          .onSuccess { summaries ->
+            applyChatSummaries(summaries)
+            if (_uiState.value.selectedChatAd?.id != ad.id) return@onSuccess
+            val latestThreads = summaries.threadsByAdId[ad.id].orEmpty()
+            val currentPartner = _uiState.value.selectedChatPartnerUid
+            val resolvedPartner =
+              if (currentPartner != null && latestThreads.any { it.partnerUid == currentPartner }) {
+                currentPartner
+              } else {
+                pickDefaultPartnerUid(latestThreads)
+              }
+
+            if (resolvedPartner != null) {
+              val cached = _uiState.value.chatMessagesByThreadKey[threadKey(ad.id, resolvedPartner)].orEmpty()
+              val changedPartner = resolvedPartner != currentPartner
+              _uiState.update { state ->
+                state.copy(
+                  selectedChatPartnerUid = resolvedPartner,
+                  chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to cached),
+                  isLoadingChat = if (changedPartner) cached.isEmpty() else state.isLoadingChat,
+                )
+              }
+              if (changedPartner || chatPollingJob == null) {
+                startChatPolling(ad = ad, currentUid = uid, partnerUid = resolvedPartner)
+              }
+              markThreadAsRead(adId = ad.id, currentUid = uid, partnerUid = resolvedPartner)
+            } else {
+              stopChatPolling()
+              _uiState.update { state ->
+                state.copy(
+                  selectedChatPartnerUid = null,
+                  chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to emptyList()),
+                  isLoadingChat = false,
+                )
+              }
+            }
+          }
+          .onFailure {
+            if (_uiState.value.selectedChatAd?.id == ad.id && _uiState.value.selectedChatPartnerUid == null) {
+              _uiState.update { it.copy(isLoadingChat = false) }
+            }
+          }
       }
       return
     }
 
+    val partnerUid = ad.ownerUid
+    val cachedMessages = _uiState.value.chatMessagesByThreadKey[threadKey(ad.id, partnerUid)].orEmpty()
     _uiState.update { state ->
       state.copy(
         selectedChatAd = ad,
+        selectedChatPartnerUid = partnerUid,
         selectedAdForConnect = null,
-        isLoadingChat = state.chatMessagesByAdId[ad.id].isNullOrEmpty(),
+        chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to cachedMessages),
+        isLoadingChat = cachedMessages.isEmpty(),
         chatErrorMessage = null,
       )
     }
-    startChatPolling(ad = ad, currentUid = uid)
+    startChatPolling(ad = ad, currentUid = uid, partnerUid = partnerUid)
+    markThreadAsRead(adId = ad.id, currentUid = uid, partnerUid = partnerUid)
+    refreshChatSummaries(uid)
+  }
+
+  fun selectChatPartner(partnerUid: String) {
+    val state = _uiState.value
+    val uid = state.currentUserUid ?: return
+    val ad = state.selectedChatAd ?: return
+    val cleanPartner = partnerUid.trim()
+    if (cleanPartner.isEmpty() || cleanPartner == uid) return
+
+    val cached = state.chatMessagesByThreadKey[threadKey(ad.id, cleanPartner)].orEmpty()
+    _uiState.update { current ->
+      current.copy(
+        selectedChatPartnerUid = cleanPartner,
+        chatMessagesByAdId = current.chatMessagesByAdId + (ad.id to cached),
+        isLoadingChat = cached.isEmpty(),
+        chatErrorMessage = null,
+      )
+    }
+    startChatPolling(ad = ad, currentUid = uid, partnerUid = cleanPartner)
+    markThreadAsRead(adId = ad.id, currentUid = uid, partnerUid = cleanPartner)
+  }
+
+  fun deleteActiveChatThread() {
+    val state = _uiState.value
+    val uid = state.currentUserUid ?: return
+    val ad = state.selectedChatAd ?: return
+    val partnerUid = state.selectedChatPartnerUid ?: return
+    if (state.isChatActionBusy) return
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isChatActionBusy = true, chatErrorMessage = null) }
+      try {
+        val result = withContext(ioDispatcher) { repository.deleteChatThread(ad.id, uid, partnerUid) }
+        result
+          .onSuccess {
+            if (_uiState.value.currentUserUid != uid) return@onSuccess
+            val keyToRemove = threadKey(ad.id, partnerUid)
+            val isOwner = ad.ownerUid == uid
+            var nextPartnerToPoll: String? = null
+            _uiState.update { current ->
+              val updatedThreadsForAd =
+                current.chatThreadsByAdId[ad.id].orEmpty().filterNot { it.partnerUid == partnerUid }
+              val updatedThreadsMap =
+                if (updatedThreadsForAd.isEmpty()) {
+                  current.chatThreadsByAdId - ad.id
+                } else {
+                  current.chatThreadsByAdId + (ad.id to updatedThreadsForAd)
+                }
+              val updatedThreadMessages = current.chatMessagesByThreadKey - keyToRemove
+              val nextPartner =
+                if (isOwner) {
+                  pickDefaultPartnerUid(updatedThreadsForAd)
+                } else {
+                  ad.ownerUid
+                }
+              nextPartnerToPoll = nextPartner
+              val nextMessages =
+                if (nextPartner != null) {
+                  updatedThreadMessages[threadKey(ad.id, nextPartner)].orEmpty()
+                } else {
+                  emptyList()
+                }
+              current.copy(
+                chatThreadsByAdId = updatedThreadsMap,
+                unreadSendersCountByAdId = computeUnreadSendersCount(updatedThreadsMap),
+                chatMessagesByThreadKey = updatedThreadMessages,
+                selectedChatPartnerUid = nextPartner,
+                chatMessagesByAdId = current.chatMessagesByAdId + (ad.id to nextMessages),
+                isLoadingChat = false,
+                chatErrorMessage = null,
+              )
+            }
+            val nextPartner = nextPartnerToPoll
+            if (isOwner) {
+              if (nextPartner != null) {
+                startChatPolling(ad = ad, currentUid = uid, partnerUid = nextPartner)
+                markThreadAsRead(adId = ad.id, currentUid = uid, partnerUid = nextPartner)
+              } else {
+                stopChatPolling()
+              }
+            }
+            refreshChatSummaries(uid)
+          }
+          .onFailure { error ->
+            if (_uiState.value.currentUserUid != uid) return@onFailure
+            _uiState.update {
+              it.copy(chatErrorMessage = error.message ?: "تعذر حذف المحادثة حالياً.")
+            }
+          }
+      } finally {
+        _uiState.update { it.copy(isChatActionBusy = false) }
+      }
+    }
+  }
+
+  fun toggleBlockActiveChatPartner() {
+    val state = _uiState.value
+    val uid = state.currentUserUid ?: return
+    val partnerUid = state.selectedChatPartnerUid ?: return
+    if (partnerUid == uid || state.isChatActionBusy) return
+
+    val currentlyBlocked = partnerUid in state.blockedUserUids
+    viewModelScope.launch {
+      _uiState.update { it.copy(isChatActionBusy = true, chatErrorMessage = null) }
+      try {
+        val result =
+          withContext(ioDispatcher) {
+            if (currentlyBlocked) {
+              repository.unblockChatUser(blockerUid = uid, blockedUid = partnerUid)
+            } else {
+              repository.blockChatUser(blockerUid = uid, blockedUid = partnerUid)
+            }
+          }
+        result
+          .onSuccess {
+            if (_uiState.value.currentUserUid != uid) return@onSuccess
+            _uiState.update { current ->
+              val nextBlocked =
+                if (currentlyBlocked) {
+                  current.blockedUserUids - partnerUid
+                } else {
+                  current.blockedUserUids + partnerUid
+                }
+              val updatedThreadsMap =
+                current.chatThreadsByAdId.mapValues { (_, list) ->
+                  list.map { thread ->
+                    if (thread.partnerUid == partnerUid) {
+                      thread.copy(isBlockedByMe = !currentlyBlocked)
+                    } else {
+                      thread
+                    }
+                  }
+                }
+              current.copy(
+                blockedUserUids = nextBlocked,
+                chatThreadsByAdId = updatedThreadsMap,
+                unreadSendersCountByAdId = computeUnreadSendersCount(updatedThreadsMap),
+                chatErrorMessage = null,
+              )
+            }
+            refreshChatSummaries(uid)
+          }
+          .onFailure { error ->
+            if (_uiState.value.currentUserUid != uid) return@onFailure
+            _uiState.update {
+              it.copy(
+                chatErrorMessage =
+                  error.message
+                    ?: if (currentlyBlocked) "تعذر إلغاء حظر المستخدم." else "تعذر حظر المستخدم.",
+              )
+            }
+          }
+      } finally {
+        _uiState.update { it.copy(isChatActionBusy = false) }
+      }
+    }
   }
 
   fun closeChatModal() {
     stopChatPolling()
+    val uid = _uiState.value.currentUserUid
     _uiState.update {
       it.copy(
         selectedChatAd = null,
+        selectedChatPartnerUid = null,
         isLoadingChat = false,
+        isChatActionBusy = false,
         chatErrorMessage = null,
+      )
+    }
+    if (!uid.isNullOrBlank()) {
+      refreshChatSummaries(uid)
+    }
+  }
+
+  fun refreshChatSummaries(uidOverride: String? = null) {
+    val uid = uidOverride ?: _uiState.value.currentUserUid
+    if (uid.isNullOrBlank()) return
+    viewModelScope.launch {
+      val result = withContext(ioDispatcher) { repository.fetchChatSummariesForUser(uid) }
+      result.onSuccess { summaries ->
+        if (_uiState.value.currentUserUid == uid) {
+          applyChatSummaries(summaries)
+        }
+      }
+    }
+  }
+
+  private fun applyChatSummaries(summaries: ChatUserSummaries) {
+    _uiState.update { state ->
+      val activeAdId = state.selectedChatAd?.id
+      val activePartnerUid = state.selectedChatPartnerUid
+      val normalizedThreads =
+        summaries.threadsByAdId.mapValues { (adId, list) ->
+          list.map { thread ->
+            if (adId == activeAdId && thread.partnerUid == activePartnerUid) {
+              thread.copy(unreadCount = 0)
+            } else {
+              thread
+            }
+          }
+        }
+      state.copy(
+        chatThreadsByAdId = normalizedThreads,
+        unreadSendersCountByAdId = computeUnreadSendersCount(normalizedThreads),
+        blockedUserUids = summaries.blockedByMeUids,
+        blockedByOtherUids = summaries.blockedByOtherUids,
       )
     }
   }
 
-  private fun startChatPolling(ad: AdvertiserAd, currentUid: String) {
+  private fun markThreadAsRead(adId: String, currentUid: String, partnerUid: String) {
+    _uiState.update { state ->
+      val updatedForAd =
+        state.chatThreadsByAdId[adId]?.map { thread ->
+          if (thread.partnerUid == partnerUid) thread.copy(unreadCount = 0) else thread
+        }
+      val updatedMap =
+        if (updatedForAd != null) {
+          state.chatThreadsByAdId + (adId to updatedForAd)
+        } else {
+          state.chatThreadsByAdId
+        }
+      state.copy(
+        chatThreadsByAdId = updatedMap,
+        unreadSendersCountByAdId = computeUnreadSendersCount(updatedMap),
+      )
+    }
+    viewModelScope.launch {
+      withContext(ioDispatcher) {
+        repository.markChatThreadAsRead(adId = adId, currentUid = currentUid, partnerUid = partnerUid)
+      }
+    }
+  }
+
+  private fun startChatSummariesPolling(uid: String) {
+    stopChatSummariesPolling()
+    if (chatSummaryPollIntervalMs <= 0L) return
+    chatSummariesPollingJob =
+      viewModelScope.launch {
+        while (isActive) {
+          try {
+            delay(chatSummaryPollIntervalMs)
+          } catch (_: CancellationException) {
+            break
+          }
+          if (_uiState.value.currentUserUid != uid) break
+          val result = withContext(ioDispatcher) { repository.fetchChatSummariesForUser(uid) }
+          result.onSuccess { summaries ->
+            if (_uiState.value.currentUserUid == uid) {
+              applyChatSummaries(summaries)
+            }
+          }
+        }
+      }
+  }
+
+  private fun stopChatSummariesPolling() {
+    chatSummariesPollingJob?.cancel()
+    chatSummariesPollingJob = null
+  }
+
+  private fun startChatPolling(ad: AdvertiserAd, currentUid: String, partnerUid: String) {
     stopChatPolling()
+    val key = threadKey(ad.id, partnerUid)
     chatPollingJob =
       viewModelScope.launch {
         while (isActive) {
-          val result = withContext(ioDispatcher) { repository.fetchChatMessages(ad.id, currentUid, ad.ownerUid) }
+          val result = withContext(ioDispatcher) { repository.fetchChatMessages(ad.id, currentUid, partnerUid) }
           result
             .onSuccess { fetched ->
-              if (_uiState.value.currentUserUid == currentUid &&
-                _uiState.value.selectedChatAd?.id == ad.id
+              val current = _uiState.value
+              if (current.currentUserUid == currentUid &&
+                current.selectedChatAd?.id == ad.id &&
+                current.selectedChatPartnerUid == partnerUid
               ) {
+                val hasUnreadIncoming = fetched.any { !it.isFromUser && !it.isRead }
                 _uiState.update { state ->
-                  val existing = state.chatMessagesByAdId[ad.id].orEmpty()
+                  val existing = state.chatMessagesByThreadKey[key].orEmpty()
                   val merged =
                     if (state.isSendingMessage) {
                       val fetchedIds = fetched.mapTo(HashSet()) { it.id }
@@ -433,15 +817,21 @@ class MainViewModel(
                       fetched
                     }
                   state.copy(
+                    chatMessagesByThreadKey = state.chatMessagesByThreadKey + (key to merged),
                     chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to merged),
                     isLoadingChat = false,
                   )
                 }
+                if (hasUnreadIncoming) {
+                  markThreadAsRead(adId = ad.id, currentUid = currentUid, partnerUid = partnerUid)
+                }
               }
             }
             .onFailure { error ->
-              if (_uiState.value.currentUserUid == currentUid &&
-                _uiState.value.selectedChatAd?.id == ad.id
+              val current = _uiState.value
+              if (current.currentUserUid == currentUid &&
+                current.selectedChatAd?.id == ad.id &&
+                current.selectedChatPartnerUid == partnerUid
               ) {
                 _uiState.update { state ->
                   state.copy(
@@ -487,33 +877,75 @@ class MainViewModel(
         ?: _uiState.value.ads.firstOrNull { it.id == adId }
         ?: return
 
-    if (targetAd.ownerUid.isBlank() || targetAd.ownerUid == uid) {
+    val recipientUid =
+      if (targetAd.ownerUid == uid) {
+        _uiState.value.selectedChatPartnerUid?.trim().orEmpty()
+      } else {
+        _uiState.value.selectedChatPartnerUid
+          ?.trim()
+          ?.takeIf { it.isNotEmpty() && it != uid && _uiState.value.selectedChatAd?.id == adId }
+          ?: targetAd.ownerUid
+      }
+
+    if (recipientUid.isBlank() || recipientUid == uid) {
       _uiState.update { it.copy(chatErrorMessage = "لا يمكنك مراسلة نفسك.") }
       return
     }
+
+    if (recipientUid in _uiState.value.blockedUserUids) {
+      _uiState.update {
+        it.copy(chatErrorMessage = "قمت بحظر هذا المستخدم. قم بإلغاء الحظر أولاً لإرسال رسالة.")
+      }
+      return
+    }
+    if (recipientUid in _uiState.value.blockedByOtherUids) {
+      _uiState.update {
+        it.copy(chatErrorMessage = "لا يمكن إرسال الرسالة لوجود حظر بين الطرفين.")
+      }
+      return
+    }
+
+    val effectiveSenderName =
+      currentUserDisplayName.ifBlank {
+        if (targetAd.ownerUid == uid) targetAd.name else ""
+      }
+    val key = threadKey(adId, recipientUid)
 
     viewModelScope.launch {
       _uiState.update { it.copy(isSendingMessage = true, chatErrorMessage = null) }
       try {
         val result =
-          repository.sendChatMessage(
-            adId = adId,
-            senderUid = uid,
-            recipientUid = targetAd.ownerUid,
-            body = trimmed,
-          )
+          withContext(ioDispatcher) {
+            repository.sendChatMessage(
+              adId = adId,
+              senderUid = uid,
+              recipientUid = recipientUid,
+              body = trimmed,
+              senderName = effectiveSenderName,
+            )
+          }
         result
           .onSuccess { sentItem ->
             if (_uiState.value.currentUserUid != uid) return@onSuccess
             _uiState.update { state ->
-              val existing = state.chatMessagesByAdId[adId].orEmpty()
+              val existing = state.chatMessagesByThreadKey[key].orEmpty()
               val merged =
                 if (existing.any { it.id == sentItem.id }) existing else existing + sentItem
+              val updatedAdMap =
+                if (state.selectedChatAd?.id == adId && state.selectedChatPartnerUid == recipientUid ||
+                  state.selectedChatAd == null
+                ) {
+                  state.chatMessagesByAdId + (adId to merged)
+                } else {
+                  state.chatMessagesByAdId
+                }
               state.copy(
-                chatMessagesByAdId = state.chatMessagesByAdId + (adId to merged),
+                chatMessagesByThreadKey = state.chatMessagesByThreadKey + (key to merged),
+                chatMessagesByAdId = updatedAdMap,
                 chatErrorMessage = null,
               )
             }
+            refreshChatSummaries(uid)
             onSent?.invoke()
           }
           .onFailure { error ->
@@ -527,6 +959,29 @@ class MainViewModel(
       }
     }
   }
+
+  private fun threadKey(adId: String, partnerUid: String): String = "$adId::$partnerUid"
+
+  private fun pickDefaultPartnerUid(threads: List<ChatThreadSummary>): String? =
+    threads.firstOrNull { !it.isBlockedByMe && it.unreadCount > 0 }?.partnerUid
+      ?: threads.firstOrNull { !it.isBlockedByMe }?.partnerUid
+      ?: threads.firstOrNull()?.partnerUid
+
+  private fun computeUnreadSendersCount(
+    threadsByAdId: Map<String, List<ChatThreadSummary>>,
+  ): Map<String, Int> =
+    buildMap {
+      threadsByAdId.forEach { (adId, threads) ->
+        val count =
+          threads
+            .filter { !it.isBlockedByMe && it.unreadCount > 0 }
+            .mapTo(HashSet()) { it.partnerUid }
+            .size
+        if (count > 0) {
+          put(adId, count)
+        }
+      }
+    }
 
   fun addOrUpdateAdvertiser(
     editingAdId: String?,
@@ -733,6 +1188,7 @@ class MainViewModel(
   override fun onCleared() {
     loadAdsJob?.cancel()
     stopChatPolling()
+    stopChatSummariesPolling()
     super.onCleared()
   }
 

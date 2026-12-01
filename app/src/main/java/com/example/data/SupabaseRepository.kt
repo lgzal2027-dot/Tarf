@@ -11,6 +11,8 @@ import com.example.model.SocialLinkValidator
 import com.example.model.SocialPlatform
 import com.example.model.normalizeExternalUrl
 import com.example.ui.ChatMessageItem
+import com.example.ui.ChatThreadSummary
+import com.example.ui.ChatUserSummaries
 import java.util.Locale
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -84,7 +86,34 @@ interface AdsCloudRepository {
     senderUid: String,
     recipientUid: String,
     body: String,
+    senderName: String = "",
   ): Result<ChatMessageItem>
+
+  suspend fun fetchChatSummariesForUser(
+    currentUid: String,
+  ): Result<ChatUserSummaries> = Result.success(ChatUserSummaries())
+
+  suspend fun markChatThreadAsRead(
+    adId: String,
+    currentUid: String,
+    partnerUid: String,
+  ): Result<Unit> = Result.success(Unit)
+
+  suspend fun deleteChatThread(
+    adId: String,
+    currentUid: String,
+    partnerUid: String,
+  ): Result<Unit> = Result.success(Unit)
+
+  suspend fun blockChatUser(
+    blockerUid: String,
+    blockedUid: String,
+  ): Result<Unit> = Result.success(Unit)
+
+  suspend fun unblockChatUser(
+    blockerUid: String,
+    blockedUid: String,
+  ): Result<Unit> = Result.success(Unit)
 
   suspend fun fetchAllAdsForAdmin(): Result<List<AdvertiserAd>> = fetchAds()
 
@@ -1046,7 +1075,11 @@ class SupabaseAdsRepository(
             val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
             executeRequest(request)
           }
-        parseChatMessagesArray(body, currentUid)
+        parseChatMessagesArray(
+          json = body,
+          currentUid = currentUid,
+          expectedPartnerUid = otherUid,
+        )
       }
     }
 
@@ -1055,6 +1088,7 @@ class SupabaseAdsRepository(
     senderUid: String,
     recipientUid: String,
     body: String,
+    senderName: String,
   ): Result<ChatMessageItem> =
     withContext(ioDispatcher) {
       runSuspendCatching {
@@ -1067,30 +1101,382 @@ class SupabaseAdsRepository(
         val cleanBody = body.trim()
         require(cleanBody.isNotEmpty()) { "لا يمكن إرسال رسالة فارغة." }
 
+        if (isEitherUserBlocked(senderUid, recipientUid)) {
+          throw IllegalStateException("لا يمكن إرسال الرسالة لوجود حظر بين الطرفين.")
+        }
+
+        val cleanSenderName = senderName.trim().take(80)
         val baseUrl = requireBaseHttpUrl()
-        val payloadStr =
+        val fullPayloadStr =
           JSONObject().apply {
             put("ad_id", cleanAdId)
             put("sender_uid", senderUid)
             put("recipient_uid", recipientUid)
             put("body", cleanBody)
+            put("is_read", false)
+            if (cleanSenderName.isNotEmpty()) {
+              put("sender_name", cleanSenderName)
+            }
           }.toString()
 
         val url = baseUrl.newBuilder().addPathSegments("rest/v1/chat_messages").build()
         val responseBody =
+          try {
+            executeAuthenticatedRequest { token ->
+              val request =
+                Request.Builder()
+                  .url(url)
+                  .post(fullPayloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                  .applySupabaseHeaders(token, prefer = "return=representation")
+                  .build()
+              executeRequest(request)
+            }
+          } catch (e: SupabaseHttpException) {
+            if (e.httpCode == 400) {
+              val legacyPayloadStr =
+                JSONObject().apply {
+                  put("ad_id", cleanAdId)
+                  put("sender_uid", senderUid)
+                  put("recipient_uid", recipientUid)
+                  put("body", cleanBody)
+                }.toString()
+              executeAuthenticatedRequest { token ->
+                val request =
+                  Request.Builder()
+                    .url(url)
+                    .post(legacyPayloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                    .applySupabaseHeaders(token, prefer = "return=representation")
+                    .build()
+                executeRequest(request)
+              }
+            } else {
+              throw e
+            }
+          }
+        parseChatMessagesArray(
+          json = responseBody,
+          currentUid = senderUid,
+          expectedPartnerUid = recipientUid,
+        ).firstOrNull()
+          ?: throw IOException("تعذر تأكيد إرسال الرسالة من الخادم.")
+      }
+    }
+
+  override suspend fun fetchChatSummariesForUser(
+    currentUid: String,
+  ): Result<ChatUserSummaries> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        validateUid(currentUid)
+        val (blockedByMe, blockedByOther) = fetchChatBlocksForUser(currentUid)
+
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/chat_messages")
+            .addQueryParameter("or", "(sender_uid.eq.$currentUid,recipient_uid.eq.$currentUid)")
+            .addQueryParameter("order", "created_at.asc")
+            .build()
+
+        val responseBody =
+          executeAuthenticatedRequest { token ->
+            val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
+            executeRequest(request)
+          }
+
+        val array = JSONArray(responseBody)
+        data class RawChatRow(
+          val adId: String,
+          val senderUid: String,
+          val recipientUid: String,
+          val senderName: String,
+          val body: String,
+          val isRead: Boolean,
+          val createdAt: String,
+        )
+
+        val grouped = LinkedHashMap<Pair<String, String>, MutableList<RawChatRow>>()
+        for (i in 0 until array.length()) {
+          val obj = array.optJSONObject(i) ?: continue
+          val adId = obj.optCleanString("ad_id")
+          val senderUid = obj.optCleanString("sender_uid")
+          val recipientUid = obj.optCleanString("recipient_uid")
+          val body = obj.optCleanString("body")
+          if (adId.isEmpty() || senderUid.isEmpty() || recipientUid.isEmpty() || body.isEmpty()) continue
+          if (senderUid != currentUid && recipientUid != currentUid) continue
+          val partnerUid = if (senderUid == currentUid) recipientUid else senderUid
+          if (partnerUid.isEmpty() || partnerUid == currentUid) continue
+          val senderName = obj.optCleanString("sender_name")
+          val isRead = if (obj.has("is_read") && !obj.isNull("is_read")) obj.optBoolean("is_read", false) else false
+          val createdAt = obj.optCleanString("created_at")
+          grouped
+            .getOrPut(adId to partnerUid) { mutableListOf() }
+            .add(
+              RawChatRow(
+                adId = adId,
+                senderUid = senderUid,
+                recipientUid = recipientUid,
+                senderName = senderName,
+                body = body,
+                isRead = isRead,
+                createdAt = createdAt,
+              ),
+            )
+        }
+
+        val summariesByAd = LinkedHashMap<String, MutableList<ChatThreadSummary>>()
+        grouped.forEach { (key, rows) ->
+          val (adId, partnerUid) = key
+          val resolvedPartnerName =
+            rows
+              .lastOrNull { it.senderUid == partnerUid && it.senderName.isNotBlank() }
+              ?.senderName
+              ?: "عضو"
+          val unreadCount =
+            rows.count { it.senderUid == partnerUid && it.recipientUid == currentUid && !it.isRead }
+          val lastRow = rows.last()
+          val summary =
+            ChatThreadSummary(
+              adId = adId,
+              partnerUid = partnerUid,
+              partnerName = resolvedPartnerName,
+              totalMessagesCount = rows.size,
+              unreadCount = unreadCount,
+              lastMessageText = lastRow.body,
+              lastMessageTimestamp = lastRow.createdAt,
+              isBlockedByMe = partnerUid in blockedByMe,
+              isBlockedByPartner = partnerUid in blockedByOther,
+            )
+          summariesByAd.getOrPut(adId) { mutableListOf() }.add(summary)
+        }
+
+        val sortedThreadsByAd =
+          summariesByAd.mapValues { (_, list) ->
+            list.sortedWith(
+              compareBy<ChatThreadSummary> { if (it.isBlockedByMe) 1 else 0 }
+                .thenByDescending { it.unreadCount > 0 }
+                .thenByDescending { it.lastMessageTimestamp },
+            )
+          }
+
+        ChatUserSummaries(
+          threadsByAdId = sortedThreadsByAd,
+          blockedByMeUids = blockedByMe,
+          blockedByOtherUids = blockedByOther,
+        )
+      }
+    }
+
+  override suspend fun markChatThreadAsRead(
+    adId: String,
+    currentUid: String,
+    partnerUid: String,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        validateUid(currentUid)
+        validateUid(partnerUid)
+        if (currentUid == partnerUid) return@runSuspendCatching Unit
+        val cleanAdId = validateRecordId(adId)
+
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/chat_messages")
+            .addQueryParameter("ad_id", "eq.$cleanAdId")
+            .addQueryParameter("sender_uid", "eq.$partnerUid")
+            .addQueryParameter("recipient_uid", "eq.$currentUid")
+            .addQueryParameter("is_read", "eq.false")
+            .build()
+
+        val payloadStr = JSONObject().apply { put("is_read", true) }.toString()
+        try {
           executeAuthenticatedRequest { token ->
             val request =
               Request.Builder()
                 .url(url)
-                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                .applySupabaseHeaders(token, prefer = "return=representation")
+                .patch(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .applySupabaseHeaders(token, prefer = "return=minimal")
                 .build()
             executeRequest(request)
           }
-        parseChatMessagesArray(responseBody, senderUid).firstOrNull()
-          ?: throw IOException("تعذر تأكيد إرسال الرسالة من الخادم.")
+        } catch (e: SupabaseHttpException) {
+          if (e.httpCode != 400 && e.httpCode != 404) {
+            throw e
+          }
+        }
+        Unit
       }
     }
+
+  override suspend fun deleteChatThread(
+    adId: String,
+    currentUid: String,
+    partnerUid: String,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        validateUid(currentUid)
+        validateUid(partnerUid)
+        if (currentUid == partnerUid) {
+          throw IllegalArgumentException("معرّف الطرف الآخر غير صالح.")
+        }
+        val cleanAdId = validateRecordId(adId)
+        val baseUrl = requireBaseHttpUrl()
+        val orFilter =
+          "(and(sender_uid.eq.$currentUid,recipient_uid.eq.$partnerUid),and(sender_uid.eq.$partnerUid,recipient_uid.eq.$currentUid))"
+
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/chat_messages")
+            .addQueryParameter("ad_id", "eq.$cleanAdId")
+            .addQueryParameter("or", orFilter)
+            .build()
+
+        executeAuthenticatedRequest { token ->
+          val request =
+            Request.Builder()
+              .url(url)
+              .delete()
+              .applySupabaseHeaders(token, prefer = "return=minimal")
+              .build()
+          executeRequest(request)
+        }
+        Unit
+      }
+    }
+
+  override suspend fun blockChatUser(
+    blockerUid: String,
+    blockedUid: String,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        validateUid(blockerUid)
+        validateUid(blockedUid)
+        if (blockerUid == blockedUid) {
+          throw IllegalArgumentException("لا يمكنك حظر نفسك.")
+        }
+        val baseUrl = requireBaseHttpUrl()
+        val payloadStr =
+          JSONObject().apply {
+            put("blocker_uid", blockerUid)
+            put("blocked_uid", blockedUid)
+          }.toString()
+
+        val url = baseUrl.newBuilder().addPathSegments("rest/v1/chat_blocks").build()
+        executeAuthenticatedRequest { token ->
+          val request =
+            Request.Builder()
+              .url(url)
+              .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+              .applySupabaseHeaders(token, prefer = "resolution=ignore-duplicates,return=minimal")
+              .build()
+          executeRequest(request)
+        }
+        Unit
+      }
+    }
+
+  override suspend fun unblockChatUser(
+    blockerUid: String,
+    blockedUid: String,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        validateUid(blockerUid)
+        validateUid(blockedUid)
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/chat_blocks")
+            .addQueryParameter("blocker_uid", "eq.$blockerUid")
+            .addQueryParameter("blocked_uid", "eq.$blockedUid")
+            .build()
+
+        executeAuthenticatedRequest { token ->
+          val request =
+            Request.Builder()
+              .url(url)
+              .delete()
+              .applySupabaseHeaders(token, prefer = "return=minimal")
+              .build()
+          executeRequest(request)
+        }
+        Unit
+      }
+    }
+
+  private suspend fun fetchChatBlocksForUser(currentUid: String): Pair<Set<String>, Set<String>> {
+    val baseUrl = requireBaseHttpUrl()
+    val url =
+      baseUrl
+        .newBuilder()
+        .addPathSegments("rest/v1/chat_blocks")
+        .addQueryParameter("select", "blocker_uid,blocked_uid")
+        .addQueryParameter("or", "(blocker_uid.eq.$currentUid,blocked_uid.eq.$currentUid)")
+        .build()
+
+    val body =
+      try {
+        executeAuthenticatedRequest { token ->
+          val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
+          executeRequest(request)
+        }
+      } catch (e: SupabaseHttpException) {
+        if (e.httpCode == 400 || e.httpCode == 404) {
+          return emptySet<String>() to emptySet()
+        }
+        throw e
+      }
+
+    val blockedByMe = LinkedHashSet<String>()
+    val blockedByOther = LinkedHashSet<String>()
+    val array = JSONArray(body)
+    for (i in 0 until array.length()) {
+      val obj = array.optJSONObject(i) ?: continue
+      val blocker = obj.optCleanString("blocker_uid")
+      val blocked = obj.optCleanString("blocked_uid")
+      if (blocker == currentUid && blocked.isNotEmpty() && blocked != currentUid) {
+        blockedByMe.add(blocked)
+      } else if (blocked == currentUid && blocker.isNotEmpty() && blocker != currentUid) {
+        blockedByOther.add(blocker)
+      }
+    }
+    return blockedByMe to blockedByOther
+  }
+
+  private suspend fun isEitherUserBlocked(uidA: String, uidB: String): Boolean {
+    val baseUrl = requireBaseHttpUrl()
+    val orFilter =
+      "(and(blocker_uid.eq.$uidA,blocked_uid.eq.$uidB),and(blocker_uid.eq.$uidB,blocked_uid.eq.$uidA))"
+    val url =
+      baseUrl
+        .newBuilder()
+        .addPathSegments("rest/v1/chat_blocks")
+        .addQueryParameter("select", "blocker_uid,blocked_uid")
+        .addQueryParameter("or", orFilter)
+        .addQueryParameter("limit", "1")
+        .build()
+
+    val body =
+      try {
+        executeAuthenticatedRequest { token ->
+          val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
+          executeRequest(request)
+        }
+      } catch (e: SupabaseHttpException) {
+        if (e.httpCode == 400 || e.httpCode == 404) {
+          return false
+        }
+        throw e
+      }
+    return JSONArray(body).length() > 0
+  }
 
   private fun uploadPhotoToStorage(
     ownerUid: String,
@@ -1318,7 +1704,11 @@ class SupabaseAdsRepository(
     }
   }
 
-  private fun parseChatMessagesArray(json: String, currentUid: String): List<ChatMessageItem> {
+  private fun parseChatMessagesArray(
+    json: String,
+    currentUid: String,
+    expectedPartnerUid: String? = null,
+  ): List<ChatMessageItem> {
     val array = JSONArray(json)
     return buildList {
       for (i in 0 until array.length()) {
@@ -1326,12 +1716,27 @@ class SupabaseAdsRepository(
         val id = obj.optCleanString("id")
         val body = obj.optCleanString("body")
         val senderUid = obj.optCleanString("sender_uid")
+        val recipientUid = obj.optCleanString("recipient_uid")
         if (id.isEmpty() || body.isEmpty()) continue
+        if (expectedPartnerUid != null && senderUid.isNotEmpty() && recipientUid.isNotEmpty()) {
+          val matchesPair =
+            (senderUid == currentUid && recipientUid == expectedPartnerUid) ||
+              (senderUid == expectedPartnerUid && recipientUid == currentUid)
+          if (!matchesPair) continue
+        }
+        val senderName = obj.optCleanString("sender_name")
+        val isRead = if (obj.has("is_read") && !obj.isNull("is_read")) obj.optBoolean("is_read", false) else false
+        val createdAt = obj.optCleanString("created_at")
         add(
           ChatMessageItem(
             id = id,
             text = body,
             isFromUser = senderUid == currentUid,
+            senderUid = senderUid,
+            recipientUid = recipientUid,
+            senderName = senderName,
+            isRead = isRead,
+            createdAt = createdAt,
           ),
         )
       }

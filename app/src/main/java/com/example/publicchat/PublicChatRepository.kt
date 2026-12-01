@@ -1,0 +1,601 @@
+package com.example.publicchat
+
+import com.example.BuildConfig
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+interface PublicChatRepository {
+  suspend fun fetchRecentPublicMessages(
+    limit: Int = 40,
+    beforeCreatedAt: String? = null,
+  ): Result<List<PublicChatMessage>>
+
+  suspend fun registerOrUpdateGuestSession(
+    session: GuestChatSession,
+  ): Result<GuestChatSession>
+
+  suspend fun sendPublicMessageAsGuest(
+    session: GuestChatSession,
+    body: String,
+    clientNonce: String,
+  ): Result<PublicChatMessage>
+
+  suspend fun sendPublicMessageAsMember(
+    identity: RegisteredChatIdentity,
+    displayName: String,
+    body: String,
+    clientNonce: String,
+  ): Result<PublicChatMessage>
+
+  suspend fun openOrCreatePrivateConversation(
+    currentIdentity: RegisteredChatIdentity,
+    partner: PublicChatParticipant,
+  ): Result<PrivateMemberConversation>
+
+  suspend fun fetchPrivateMemberMessages(
+    conversationId: String,
+    currentUid: String,
+    limit: Int = 50,
+    beforeCreatedAt: String? = null,
+  ): Result<List<PrivateMemberMessage>>
+
+  suspend fun sendPrivateMemberMessage(
+    conversationId: String,
+    currentUid: String,
+    body: String,
+    clientNonce: String,
+  ): Result<PrivateMemberMessage>
+
+  fun openPublicRealtime(
+    presenceKey: String,
+    senderType: PublicChatSenderType,
+  ): PublicChatRealtimeHandle?
+
+  fun openPrivateRealtime(
+    conversationId: String,
+    currentUid: String,
+  ): PrivateChatRealtimeHandle?
+}
+
+class SupabasePublicChatRepository(
+  private val supabaseUrl: String = BuildConfig.SUPABASE_URL,
+  private val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) : PublicChatRepository {
+
+  private val client: OkHttpClient =
+    OkHttpClient.Builder()
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(15, TimeUnit.SECONDS)
+      .writeTimeout(15, TimeUnit.SECONDS)
+      .build()
+
+  private val normalizedBaseUrl: String
+    get() = supabaseUrl.trim().trim('"', '\'').trim().trimEnd('/')
+
+  private val normalizedAnonKey: String
+    get() = supabaseAnonKey.trim().trim('"', '\'').trim()
+
+  private class SupabaseHttpException(
+    val httpCode: Int,
+    message: String,
+  ) : IOException(message)
+
+  private fun requireBaseHttpUrl(): HttpUrl {
+    if (
+      normalizedBaseUrl.isBlank() ||
+      normalizedAnonKey.isBlank() ||
+      normalizedBaseUrl == "YOUR_SUPABASE_URL" ||
+      normalizedAnonKey == "YOUR_SUPABASE_ANON_KEY"
+    ) {
+      throw IllegalStateException(
+        "إعدادات الخادم غير مكتملة (SUPABASE_URL / SUPABASE_ANON_KEY).",
+      )
+    }
+    val candidateUrl =
+      if ("://" in normalizedBaseUrl) normalizedBaseUrl else "https://$normalizedBaseUrl"
+    return candidateUrl.toHttpUrlOrNull()
+      ?: throw IllegalStateException("رابط الخادم SUPABASE_URL غير صالح.")
+  }
+
+  private fun anonFallbackBearerToken(): String? =
+    normalizedAnonKey.takeIf { it.count { ch -> ch == '.' } == 2 }
+
+  private suspend fun resolveBearerToken(
+    requireAuth: Boolean,
+    forceRefresh: Boolean = false,
+  ): String? {
+    val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+    val firebaseToken =
+      if (user != null) {
+        runSuspendCatching { user.getIdToken(forceRefresh).await()?.token }.getOrNull()
+      } else {
+        null
+      }
+    if (!firebaseToken.isNullOrBlank()) {
+      return firebaseToken
+    }
+    if (requireAuth) {
+      throw IllegalStateException("للدردشة الخاصة مع الأعضاء، يرجى تسجيل الدخول أو إنشاء حساب أولاً.")
+    }
+    return anonFallbackBearerToken()
+  }
+
+  private suspend fun <T> executeAuthenticatedRequest(
+    block: suspend (bearerToken: String?) -> T,
+  ): T {
+    val initialToken = resolveBearerToken(requireAuth = true, forceRefresh = false)
+    return try {
+      block(initialToken)
+    } catch (e: SupabaseHttpException) {
+      if (e.httpCode != 401) throw e
+      val refreshedToken = resolveBearerToken(requireAuth = true, forceRefresh = true)
+      if (refreshedToken.isNullOrBlank()) throw e
+      block(refreshedToken)
+    }
+  }
+
+  private suspend fun <T> executePublicRequest(
+    block: suspend (bearerToken: String?) -> T,
+  ): T {
+    val initialToken = resolveBearerToken(requireAuth = false, forceRefresh = false)
+    val anonToken = anonFallbackBearerToken()
+    return try {
+      block(initialToken)
+    } catch (e: SupabaseHttpException) {
+      if (e.httpCode == 401 && initialToken != anonToken) {
+        block(anonToken)
+      } else {
+        throw e
+      }
+    }
+  }
+
+  private fun Request.Builder.applySupabaseHeaders(
+    bearerToken: String?,
+    prefer: String? = null,
+  ): Request.Builder {
+    header("apikey", normalizedAnonKey)
+    if (!bearerToken.isNullOrBlank()) {
+      header("Authorization", "Bearer $bearerToken")
+    }
+    header("Accept", "application/json")
+    if (!prefer.isNullOrBlank()) {
+      header("Prefer", prefer)
+    }
+    return this
+  }
+
+  private fun executeRequest(request: Request): String {
+    client.newCall(request).execute().use { response ->
+      val body = response.body?.string().orEmpty()
+      if (!response.isSuccessful) {
+        throw SupabaseHttpException(
+          httpCode = response.code,
+          message = extractFriendlyError(body, response.code),
+        )
+      }
+      return body
+    }
+  }
+
+  private fun extractFriendlyError(rawBody: String, httpCode: Int): String {
+    val parsed =
+      runCatching {
+        val obj = JSONObject(rawBody)
+        obj.optCleanString("message")
+          .ifBlank { obj.optCleanString("error_description") }
+          .ifBlank { obj.optCleanString("details") }
+          .ifBlank { obj.optCleanString("error") }
+      }.getOrNull().orEmpty()
+
+    if (parsed.isNotBlank() && parsed.any { it in '\u0600'..'\u06FF' }) {
+      return parsed
+    }
+
+    return when {
+      httpCode == 401 || httpCode == 403 -> "يرجى تسجيل الدخول لإتمام هذه العملية."
+      httpCode == 404 || parsed.contains("does not exist", ignoreCase = true) ||
+        parsed.contains("Could not find", ignoreCase = true) ->
+        "جداول الدردشة العامة غير مهيأة بعد على قاعدة البيانات."
+      httpCode == 429 -> "أرسلت عدة رسائل بسرعة، يرجى الانتظار قليلاً."
+      parsed.isNotBlank() -> "تعذر إتمام الطلب: $parsed"
+      else -> "تعذر الاتصال بخادم الدردشة حالياً (رمز $httpCode)."
+    }
+  }
+
+  override suspend fun fetchRecentPublicMessages(
+    limit: Int,
+    beforeCreatedAt: String?,
+  ): Result<List<PublicChatMessage>> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val baseUrl = requireBaseHttpUrl()
+        val builder =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/public_chat_messages")
+            .addQueryParameter(
+              "select",
+              "id,sender_type,sender_uid,guest_session_id,display_name,avatar_url,body,client_nonce,created_at",
+            )
+            .addQueryParameter("order", "created_at.desc")
+            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+
+        val cleanBefore = beforeCreatedAt?.trim().orEmpty()
+        if (cleanBefore.isNotEmpty()) {
+          builder.addQueryParameter("created_at", "lt.$cleanBefore")
+        }
+
+        val url = builder.build()
+        val responseBody =
+          executePublicRequest { token ->
+            val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
+            executeRequest(request)
+          }
+
+        val array = JSONArray(responseBody)
+        buildList {
+          for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            parsePublicChatMessageJson(obj)?.let { add(it) }
+          }
+        }.asReversed()
+      }
+    }
+
+  override suspend fun registerOrUpdateGuestSession(
+    session: GuestChatSession,
+  ): Result<GuestChatSession> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/rpc/upsert_public_chat_guest_session")
+            .build()
+        val payloadStr =
+          JSONObject().apply {
+            put("p_session_id", session.sessionId)
+            put("p_session_token", session.sessionToken)
+            put("p_nickname", session.nickname)
+          }.toString()
+
+        val responseBody =
+          executePublicRequest { token ->
+            val request =
+              Request.Builder()
+                .url(url)
+                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .applySupabaseHeaders(token)
+                .build()
+            executeRequest(request)
+          }
+
+        val arr = JSONArray(responseBody)
+        val first = arr.optJSONObject(0)
+        session.copy(
+          nickname = first?.optCleanString("nickname")?.ifBlank { session.nickname } ?: session.nickname,
+          createdAtIso = first?.optCleanString("created_at") ?: session.createdAtIso,
+        )
+      }
+    }
+
+  override suspend fun sendPublicMessageAsGuest(
+    session: GuestChatSession,
+    body: String,
+    clientNonce: String,
+  ): Result<PublicChatMessage> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val cleanBody = PublicChatValidators.sanitizeMessageBody(body).getOrThrow()
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/rpc/send_public_chat_message_guest")
+            .build()
+
+        val payloadStr =
+          JSONObject().apply {
+            put("p_session_id", session.sessionId)
+            put("p_session_token", session.sessionToken)
+            put("p_nickname", session.nickname)
+            put("p_body", cleanBody)
+            put("p_client_nonce", clientNonce)
+          }.toString()
+
+        val responseBody =
+          executePublicRequest { token ->
+            val request =
+              Request.Builder()
+                .url(url)
+                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .applySupabaseHeaders(token)
+                .build()
+            executeRequest(request)
+          }
+
+        parseSinglePublicMessageResponse(responseBody)
+          ?: throw IOException("تعذر تأكيد إرسال الرسالة من الخادم.")
+      }
+    }
+
+  override suspend fun sendPublicMessageAsMember(
+    identity: RegisteredChatIdentity,
+    displayName: String,
+    body: String,
+    clientNonce: String,
+  ): Result<PublicChatMessage> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val cleanBody = PublicChatValidators.sanitizeMessageBody(body).getOrThrow()
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/rpc/send_public_chat_message_member")
+            .build()
+
+        val payloadStr =
+          JSONObject().apply {
+            put("p_display_name", displayName.trim())
+            put("p_avatar_url", PublicChatValidators.sanitizeAvatarUrl(identity.avatarUrl) ?: JSONObject.NULL)
+            put("p_body", cleanBody)
+            put("p_client_nonce", clientNonce)
+          }.toString()
+
+        val responseBody =
+          executeAuthenticatedRequest { token ->
+            val request =
+              Request.Builder()
+                .url(url)
+                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .applySupabaseHeaders(token)
+                .build()
+            executeRequest(request)
+          }
+
+        parseSinglePublicMessageResponse(responseBody)
+          ?: throw IOException("تعذر تأكيد إرسال الرسالة من الخادم.")
+      }
+    }
+
+  override suspend fun openOrCreatePrivateConversation(
+    currentIdentity: RegisteredChatIdentity,
+    partner: PublicChatParticipant,
+  ): Result<PrivateMemberConversation> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        val partnerUid = partner.senderUid?.trim().orEmpty()
+        require(partnerUid.isNotEmpty()) { "هذا العضو يشارك كزائر حالياً ولا يملك حساباً مسجلاً." }
+        require(partnerUid != currentIdentity.uid) { "لا يمكنك فتح محادثة خاصة مع نفسك." }
+
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/rpc/get_or_create_private_member_conversation")
+            .build()
+
+        val payloadStr =
+          JSONObject().apply {
+            put("p_partner_uid", partnerUid)
+            put("p_my_name", currentIdentity.displayName.ifBlank { "عضو" })
+            put("p_my_avatar", PublicChatValidators.sanitizeAvatarUrl(currentIdentity.avatarUrl) ?: JSONObject.NULL)
+            put("p_partner_name", partner.displayName.ifBlank { "عضو" })
+            put("p_partner_avatar", PublicChatValidators.sanitizeAvatarUrl(partner.avatarUrl) ?: JSONObject.NULL)
+          }.toString()
+
+        val responseBody =
+          executeAuthenticatedRequest { token ->
+            val request =
+              Request.Builder()
+                .url(url)
+                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .applySupabaseHeaders(token)
+                .build()
+            executeRequest(request)
+          }
+
+        val obj =
+          if (responseBody.trim().startsWith("[")) {
+            JSONArray(responseBody).optJSONObject(0)
+          } else {
+            JSONObject(responseBody)
+          } ?: throw IOException("تعذر فتح المحادثة الخاصة.")
+
+        val id = obj.optCleanString("id")
+        val aUid = obj.optCleanString("participant_a_uid")
+        val bUid = obj.optCleanString("participant_b_uid")
+        val partnerIsA = aUid != currentIdentity.uid
+        val resolvedPartnerUid = if (partnerIsA) aUid else bUid
+        val resolvedPartnerName =
+          if (partnerIsA) {
+            obj.optCleanString("participant_a_name").ifBlank { partner.displayName }
+          } else {
+            obj.optCleanString("participant_b_name").ifBlank { partner.displayName }
+          }
+        val resolvedPartnerAvatar =
+          PublicChatValidators.sanitizeAvatarUrl(
+            if (partnerIsA) obj.optCleanString("participant_a_avatar") else obj.optCleanString("participant_b_avatar"),
+          ) ?: partner.avatarUrl
+
+        PrivateMemberConversation(
+          id = id,
+          participantAUid = aUid,
+          participantBUid = bUid,
+          partnerUid = resolvedPartnerUid,
+          partnerName = resolvedPartnerName.ifBlank { "عضو" },
+          partnerAvatarUrl = resolvedPartnerAvatar,
+          lastMessagePreview = obj.optCleanString("last_message_preview"),
+          lastMessageAt = obj.optCleanString("last_message_at"),
+        )
+      }
+    }
+
+  override suspend fun fetchPrivateMemberMessages(
+    conversationId: String,
+    currentUid: String,
+    limit: Int,
+    beforeCreatedAt: String?,
+  ): Result<List<PrivateMemberMessage>> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        require(SAFE_ID_REGEX.matches(conversationId.trim())) { "معرّف المحادثة غير صالح." }
+        val baseUrl = requireBaseHttpUrl()
+        val builder =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/private_member_messages")
+            .addQueryParameter(
+              "select",
+              "id,conversation_id,sender_uid,recipient_uid,body,client_nonce,created_at",
+            )
+            .addQueryParameter("conversation_id", "eq.${conversationId.trim()}")
+            .addQueryParameter("order", "created_at.desc")
+            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+
+        val cleanBefore = beforeCreatedAt?.trim().orEmpty()
+        if (cleanBefore.isNotEmpty()) {
+          builder.addQueryParameter("created_at", "lt.$cleanBefore")
+        }
+
+        val url = builder.build()
+        val responseBody =
+          executeAuthenticatedRequest { token ->
+            val request = Request.Builder().url(url).get().applySupabaseHeaders(token).build()
+            executeRequest(request)
+          }
+
+        val array = JSONArray(responseBody)
+        buildList {
+          for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            parsePrivateMemberMessageJson(obj, currentUid)?.let { add(it) }
+          }
+        }.asReversed()
+      }
+    }
+
+  override suspend fun sendPrivateMemberMessage(
+    conversationId: String,
+    currentUid: String,
+    body: String,
+    clientNonce: String,
+  ): Result<PrivateMemberMessage> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        require(SAFE_ID_REGEX.matches(conversationId.trim())) { "معرّف المحادثة غير صالح." }
+        val cleanBody =
+          PublicChatValidators.sanitizeMessageBody(
+            body,
+            maxLength = PublicChatValidators.MAX_PRIVATE_MESSAGE_LENGTH,
+          ).getOrThrow()
+
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/rpc/send_private_member_message")
+            .build()
+
+        val payloadStr =
+          JSONObject().apply {
+            put("p_conversation_id", conversationId.trim())
+            put("p_body", cleanBody)
+            put("p_client_nonce", clientNonce)
+          }.toString()
+
+        val responseBody =
+          executeAuthenticatedRequest { token ->
+            val request =
+              Request.Builder()
+                .url(url)
+                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                .applySupabaseHeaders(token)
+                .build()
+            executeRequest(request)
+          }
+
+        val obj =
+          if (responseBody.trim().startsWith("[")) {
+            JSONArray(responseBody).optJSONObject(0)
+          } else {
+            JSONObject(responseBody)
+          } ?: throw IOException("تعذر تأكيد إرسال الرسالة الخاصة.")
+
+        parsePrivateMemberMessageJson(obj, currentUid)
+          ?: throw IOException("تعذر قراءة الرسالة المرسلة.")
+      }
+    }
+
+  override fun openPublicRealtime(
+    presenceKey: String,
+    senderType: PublicChatSenderType,
+  ): PublicChatRealtimeHandle? {
+    if (buildRealtimeWebSocketUrl(normalizedBaseUrl, normalizedAnonKey) == null) return null
+    return SupabasePublicChatRealtimeSession(
+      baseHttpUrl = normalizedBaseUrl,
+      anonKey = normalizedAnonKey,
+      tokenProvider = { resolveBearerToken(requireAuth = false, forceRefresh = false) },
+      initialPresenceKey = presenceKey,
+      initialSenderType = senderType,
+    )
+  }
+
+  override fun openPrivateRealtime(
+    conversationId: String,
+    currentUid: String,
+  ): PrivateChatRealtimeHandle? {
+    if (buildRealtimeWebSocketUrl(normalizedBaseUrl, normalizedAnonKey) == null) return null
+    return SupabasePrivateChatRealtimeSession(
+      baseHttpUrl = normalizedBaseUrl,
+      anonKey = normalizedAnonKey,
+      conversationId = conversationId,
+      currentUid = currentUid,
+      tokenProvider = { resolveBearerToken(requireAuth = true, forceRefresh = false) },
+    )
+  }
+
+  private fun parseSinglePublicMessageResponse(raw: String): PublicChatMessage? {
+    val trimmed = raw.trim()
+    val obj =
+      if (trimmed.startsWith("[")) {
+        JSONArray(trimmed).optJSONObject(0)
+      } else {
+        JSONObject(trimmed)
+      } ?: return null
+    return parsePublicChatMessageJson(obj)
+  }
+
+  private inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
+    try {
+      Result.success(block())
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Throwable) {
+      Result.failure(e)
+    }
+
+  companion object {
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_.-]{1,128}$")
+  }
+}

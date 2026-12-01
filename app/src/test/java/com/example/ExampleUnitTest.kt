@@ -12,6 +12,8 @@ import com.example.model.detectSocialPlatform
 import com.example.model.extractLocalWhatsAppNumber
 import com.example.model.normalizeExternalUrl
 import com.example.ui.ChatMessageItem
+import com.example.ui.ChatThreadSummary
+import com.example.ui.ChatUserSummaries
 import com.example.ui.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,6 +63,7 @@ internal class FakeAdsCloudRepository(
   val ads = initialAds.toMutableList()
   val favoritesByUser = mutableMapOf<String, MutableSet<String>>()
   val messagesByAdId = mutableMapOf<String, MutableList<ChatMessageItem>>()
+  val chatBlocks = mutableSetOf<Pair<String, String>>()
   val deletedPhotoPaths = mutableListOf<String>()
 
   var failFetchAds: Throwable? = null
@@ -174,7 +177,15 @@ internal class FakeAdsCloudRepository(
     otherUid: String,
   ): Result<List<ChatMessageItem>> {
     if (currentUid == otherUid) return Result.failure(IllegalArgumentException("Self chat blocked"))
-    return Result.success(messagesByAdId[adId]?.toList().orEmpty())
+    val filtered =
+      messagesByAdId[adId]
+        .orEmpty()
+        .filter { msg ->
+          (msg.senderUid == currentUid && msg.recipientUid == otherUid) ||
+            (msg.senderUid == otherUid && msg.recipientUid == currentUid)
+        }
+        .map { msg -> msg.copy(isFromUser = msg.senderUid == currentUid) }
+    return Result.success(filtered)
   }
 
   override suspend fun sendChatMessage(
@@ -182,12 +193,112 @@ internal class FakeAdsCloudRepository(
     senderUid: String,
     recipientUid: String,
     body: String,
+    senderName: String,
   ): Result<ChatMessageItem> {
     failSendMessage?.let { return Result.failure(it) }
     if (senderUid == recipientUid) return Result.failure(IllegalArgumentException("Self chat blocked"))
-    val item = ChatMessageItem(id = "msg_${++nextId}", text = body, isFromUser = true)
+    if ((senderUid to recipientUid) in chatBlocks || (recipientUid to senderUid) in chatBlocks) {
+      return Result.failure(IllegalStateException("لا يمكن إرسال الرسالة لوجود حظر بين الطرفين."))
+    }
+    val idNum = ++nextId
+    val item =
+      ChatMessageItem(
+        id = "msg_$idNum",
+        text = body,
+        isFromUser = true,
+        senderUid = senderUid,
+        recipientUid = recipientUid,
+        senderName = senderName,
+        isRead = false,
+        createdAt = "2026-01-01T00:${idNum.toString().padStart(2, '0')}:00Z",
+      )
     messagesByAdId.getOrPut(adId) { mutableListOf() }.add(item)
     return Result.success(item)
+  }
+
+  override suspend fun fetchChatSummariesForUser(currentUid: String): Result<ChatUserSummaries> {
+    val blockedByMe = chatBlocks.filter { it.first == currentUid }.mapTo(LinkedHashSet()) { it.second }
+    val blockedByOther = chatBlocks.filter { it.second == currentUid }.mapTo(LinkedHashSet()) { it.first }
+    val threadsByAd = LinkedHashMap<String, List<ChatThreadSummary>>()
+
+    messagesByAdId.forEach { (adId, list) ->
+      val relevant = list.filter { it.senderUid == currentUid || it.recipientUid == currentUid }
+      val grouped =
+        relevant.groupBy { msg ->
+          if (msg.senderUid == currentUid) msg.recipientUid else msg.senderUid
+        }
+      val summaries =
+        grouped.mapNotNull { (partnerUid, msgs) ->
+          if (partnerUid.isBlank() || partnerUid == currentUid || msgs.isEmpty()) return@mapNotNull null
+          val partnerName =
+            msgs.lastOrNull { it.senderUid == partnerUid && it.senderName.isNotBlank() }?.senderName ?: "عضو"
+          val unreadCount = msgs.count { it.senderUid == partnerUid && it.recipientUid == currentUid && !it.isRead }
+          val last = msgs.last()
+          ChatThreadSummary(
+            adId = adId,
+            partnerUid = partnerUid,
+            partnerName = partnerName,
+            totalMessagesCount = msgs.size,
+            unreadCount = unreadCount,
+            lastMessageText = last.text,
+            lastMessageTimestamp = last.createdAt,
+            isBlockedByMe = partnerUid in blockedByMe,
+            isBlockedByPartner = partnerUid in blockedByOther,
+          )
+        }.sortedWith(
+          compareBy<ChatThreadSummary> { if (it.isBlockedByMe) 1 else 0 }
+            .thenByDescending { it.unreadCount > 0 }
+            .thenByDescending { it.lastMessageTimestamp },
+        )
+      if (summaries.isNotEmpty()) {
+        threadsByAd[adId] = summaries
+      }
+    }
+
+    return Result.success(
+      ChatUserSummaries(
+        threadsByAdId = threadsByAd,
+        blockedByMeUids = blockedByMe,
+        blockedByOtherUids = blockedByOther,
+      ),
+    )
+  }
+
+  override suspend fun markChatThreadAsRead(
+    adId: String,
+    currentUid: String,
+    partnerUid: String,
+  ): Result<Unit> {
+    val list = messagesByAdId[adId] ?: return Result.success(Unit)
+    for (i in list.indices) {
+      val msg = list[i]
+      if (msg.senderUid == partnerUid && msg.recipientUid == currentUid && !msg.isRead) {
+        list[i] = msg.copy(isRead = true)
+      }
+    }
+    return Result.success(Unit)
+  }
+
+  override suspend fun deleteChatThread(
+    adId: String,
+    currentUid: String,
+    partnerUid: String,
+  ): Result<Unit> {
+    messagesByAdId[adId]?.removeAll { msg ->
+      (msg.senderUid == currentUid && msg.recipientUid == partnerUid) ||
+        (msg.senderUid == partnerUid && msg.recipientUid == currentUid)
+    }
+    return Result.success(Unit)
+  }
+
+  override suspend fun blockChatUser(blockerUid: String, blockedUid: String): Result<Unit> {
+    chatBlocks.add(blockerUid to blockedUid)
+    return Result.success(Unit)
+  }
+
+  override suspend fun unblockChatUser(blockerUid: String, blockedUid: String): Result<Unit> {
+    chatBlocks.remove(blockerUid to blockedUid)
+    return Result.success(Unit)
   }
 }
 
@@ -364,19 +475,22 @@ class MainViewModelTest {
   fun real_chat_blocks_self_messaging_has_no_fake_welcome_and_persists_messages() {
     val repo = FakeAdsCloudRepository(sampleRemoteAds)
     val vm = MainViewModel(repository = repo, ioDispatcher = testDispatcher, chatPollIntervalMs = 60_000L)
-    vm.onUserSessionChanged("uid_sara")
+    vm.onUserSessionChanged("uid_sara", displayName = "سارة")
 
-    // Self-chat must be rejected
+    // Card owner can open chat modal on own card, but self-messaging without a partner is rejected
     val ownAd = sampleRemoteAds.first { it.ownerUid == "uid_sara" }
     vm.openChatModal(ownAd)
-    assertNull(vm.uiState.value.selectedChatAd)
-    assertEquals("لا يمكنك مراسلة نفسك.", vm.uiState.value.errorMessage)
-    vm.consumeErrorMessage()
+    assertEquals(ownAd, vm.uiState.value.selectedChatAd)
+    assertNull(vm.uiState.value.selectedChatPartnerUid)
+    vm.sendChatMessage(ownAd.id, "رسالة لنفسي")
+    assertEquals("لا يمكنك مراسلة نفسك.", vm.uiState.value.chatErrorMessage)
+    vm.closeChatModal()
 
     // Chat with another advertiser starts empty (NO fake welcome message)
     val otherAd = sampleRemoteAds.first { it.ownerUid == "uid_ahmed" }
     vm.openChatModal(otherAd)
     assertEquals(otherAd, vm.uiState.value.selectedChatAd)
+    assertEquals("uid_ahmed", vm.uiState.value.selectedChatPartnerUid)
     assertTrue(vm.uiState.value.chatMessagesByAdId[otherAd.id].orEmpty().isEmpty())
 
     // Sending a message writes to repository and updates UI state
@@ -390,6 +504,74 @@ class MainViewModelTest {
     // Closing modal stops polling cleanly
     vm.closeChatModal()
     assertNull(vm.uiState.value.selectedChatAd)
+  }
+
+  @Test
+  fun private_card_chat_isolates_threads_tracks_unread_senders_and_supports_delete_and_block() {
+    val repo = FakeAdsCloudRepository(sampleRemoteAds)
+    val saraAd = sampleRemoteAds.first { it.ownerUid == "uid_sara" }
+
+    // Visitor 1 (خالد) messages Sara's card
+    val khaledVm = MainViewModel(repository = repo, ioDispatcher = testDispatcher, chatPollIntervalMs = 60_000L)
+    khaledVm.onUserSessionChanged("uid_khaled", displayName = "خالد")
+    khaledVm.openChatModal(saraAd)
+    khaledVm.sendChatMessage(saraAd.id, "مرحبا سارة من خالد")
+    khaledVm.closeChatModal()
+
+    // Visitor 2 (عمر) messages Sara's card
+    val omarVm = MainViewModel(repository = repo, ioDispatcher = testDispatcher, chatPollIntervalMs = 60_000L)
+    omarVm.onUserSessionChanged("uid_omar", displayName = "عمر")
+    omarVm.openChatModal(saraAd)
+    // Strict privacy isolation: Omar must NOT see Khaled's message
+    assertTrue(omarVm.uiState.value.chatMessagesByAdId[saraAd.id].orEmpty().isEmpty())
+    omarVm.sendChatMessage(saraAd.id, "السلام عليكم من عمر")
+    assertEquals(1, omarVm.uiState.value.chatMessagesByAdId[saraAd.id]?.size)
+    omarVm.closeChatModal()
+
+    // Card owner (سارة) logs in -> sees red badge count = 2 unread senders on her card
+    val saraVm = MainViewModel(repository = repo, ioDispatcher = testDispatcher, chatPollIntervalMs = 60_000L)
+    saraVm.onUserSessionChanged("uid_sara", displayName = "سارة")
+    assertEquals(2, saraVm.uiState.value.unreadSendersCountByAdId[saraAd.id])
+    val threads = saraVm.uiState.value.chatThreadsByAdId[saraAd.id].orEmpty()
+    assertEquals(2, threads.size)
+    assertTrue(threads.any { it.partnerUid == "uid_khaled" && it.partnerName == "خالد" && it.unreadCount == 1 })
+    assertTrue(threads.any { it.partnerUid == "uid_omar" && it.partnerName == "عمر" && it.unreadCount == 1 })
+
+    // Sara opens chat on her own card -> auto-selects first unread partner and marks them read (badge drops to 1)
+    saraVm.openChatModal(saraAd)
+    val firstPartner = saraVm.uiState.value.selectedChatPartnerUid!!
+    assertEquals(1, saraVm.uiState.value.unreadSendersCountByAdId[saraAd.id])
+    assertEquals(1, saraVm.uiState.value.chatMessagesByAdId[saraAd.id]?.size)
+
+    // Switching to the second partner isolates their messages and clears remaining unread badge
+    val secondPartner = if (firstPartner == "uid_khaled") "uid_omar" else "uid_khaled"
+    saraVm.selectChatPartner(secondPartner)
+    assertEquals(secondPartner, saraVm.uiState.value.selectedChatPartnerUid)
+    assertNull(saraVm.uiState.value.unreadSendersCountByAdId[saraAd.id])
+    val secondMsgs = saraVm.uiState.value.chatMessagesByAdId[saraAd.id].orEmpty()
+    assertEquals(1, secondMsgs.size)
+
+    // Sara replies to second partner -> reply only appears in second partner's thread
+    saraVm.sendChatMessage(saraAd.id, "أهلاً بك!")
+    assertEquals(2, saraVm.uiState.value.chatMessagesByAdId[saraAd.id]?.size)
+
+    // Sara blocks second partner -> prevents both from sending
+    saraVm.toggleBlockActiveChatPartner()
+    assertTrue(secondPartner in saraVm.uiState.value.blockedUserUids)
+    saraVm.sendChatMessage(saraAd.id, "رسالة أثناء الحظر")
+    assertNotNull(saraVm.uiState.value.chatErrorMessage)
+
+    // Unblock re-enables messaging
+    saraVm.toggleBlockActiveChatPartner()
+    assertFalse(secondPartner in saraVm.uiState.value.blockedUserUids)
+
+    // Delete active thread removes only secondPartner and switches back to firstPartner
+    saraVm.deleteActiveChatThread()
+    val remainingThreads = saraVm.uiState.value.chatThreadsByAdId[saraAd.id].orEmpty()
+    assertEquals(1, remainingThreads.size)
+    assertEquals(firstPartner, remainingThreads.first().partnerUid)
+    assertEquals(firstPartner, saraVm.uiState.value.selectedChatPartnerUid)
+    saraVm.closeChatModal()
   }
 
   @Test
@@ -1565,8 +1747,13 @@ class CardSecurityAndSocialWhitelistTest {
           override suspend fun fetchChatMessages(adId: String, currentUid: String, otherUid: String) =
             Result.success(emptyList<ChatMessageItem>())
 
-          override suspend fun sendChatMessage(adId: String, senderUid: String, recipientUid: String, body: String) =
-            Result.failure<ChatMessageItem>(UnsupportedOperationException())
+          override suspend fun sendChatMessage(
+            adId: String,
+            senderUid: String,
+            recipientUid: String,
+            body: String,
+            senderName: String,
+          ) = Result.failure<ChatMessageItem>(UnsupportedOperationException())
         }
 
       val vm = MainViewModel(repository = slowRepo, ioDispatcher = testDispatcher)
