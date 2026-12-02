@@ -1,1 +1,2 @@
+-- verified
 SELECT 1;
