@@ -2014,6 +2014,56 @@ class PublicChatUnitTest {
         server.stop(0)
       }
     }
+
+  @Test
+  fun `historical guest messages with null guestSessionId after session expiry remain visible and do not match new guest`() =
+    runTest {
+      val historicalGuestMsg =
+        PublicChatMessage(
+          id = "msg_hist_guest_1",
+          senderType = PublicChatSenderType.GUEST,
+          senderUid = null,
+          guestSessionId = null,
+          displayName = "زائر قديم",
+          avatarUrl = null,
+          colorKey = "cyan",
+          body = "رسالة تاريخية بعد انتهاء الجلسة",
+          createdAt = "2026-12-01T10:00:00Z",
+        )
+      val activeGuestMsg =
+        PublicChatMessage(
+          id = "msg_active_guest_2",
+          senderType = PublicChatSenderType.GUEST,
+          senderUid = null,
+          guestSessionId = "guest_sess_new_2",
+          displayName = "زائر جديد",
+          avatarUrl = "https://example.com/g2.jpg",
+          colorKey = "purple",
+          body = "رسالة جديدة",
+          createdAt = "2026-12-02T10:00:00Z",
+        )
+
+      // Historical guest message with null guestSessionId is NOT owned by the new guest or any member
+      assertFalse(historicalGuestMsg.isOwnedBy(currentUid = null, currentGuestSessionId = "guest_sess_new_2"))
+      assertFalse(historicalGuestMsg.isOwnedBy(currentUid = "uid_member_1", currentGuestSessionId = null))
+      assertTrue(activeGuestMsg.isOwnedBy(currentUid = null, currentGuestSessionId = "guest_sess_new_2"))
+      assertFalse(historicalGuestMsg.toParticipant().canReceivePrivateChat)
+
+      // PublicChatViewModel preserves historical guest messages alongside new messages
+      val fakeRepo = FakePublicChatRepository(initialPublicMessages = listOf(historicalGuestMsg, activeGuestMsg))
+      val vm =
+        PublicChatViewModel(
+          repository = fakeRepo,
+          guestSessionStore = InMemoryGuestSessionStore(),
+          ioDispatcher = testDispatcher,
+          clockMs = { currentTimeMs },
+        )
+      advanceUntilIdle()
+      assertEquals(2, vm.uiState.value.messages.size)
+      assertNull(vm.uiState.value.messages[0].guestSessionId)
+      assertEquals(PublicChatSenderType.GUEST, vm.uiState.value.messages[0].senderType)
+      assertEquals("رسالة تاريخية بعد انتهاء الجلسة", vm.uiState.value.messages[0].body)
+    }
 }
 
 
