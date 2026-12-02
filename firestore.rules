@@ -295,5 +295,14 @@ service cloud.firestore {
       allow create, update: if isAdmin() && isValidAppDesignSetting(incoming(), settingKey);
       allow delete: if isAdmin() && isAdminOnlyDesignKey(settingKey);
     }
+
+    // Live Public Chat messages (Minimized Top Bar + Full-Screen Overlay)
+    match /live_chat_messages/{messageId} {
+      allow read: if true;
+      allow create: if request.auth != null
+                    && request.resource.data.text is string
+                    && request.resource.data.text.size() > 0
+                    && request.resource.data.text.size() <= 500;
+    }
   }
 }

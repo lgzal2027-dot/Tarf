@@ -42,8 +42,8 @@
     public void set*(...);
 }
 
-# Keep Public & Private Member Chat package models, enums, states, and RPC helpers under R8
--keep class com.example.publicchat.** { *; }
+# Keep Live Chat Firestore model under R8
+-keep class com.example.ui.components.LiveChatMessage { *; }
 
 # Keep Firebase Auth, Firebase Firestore, Google Identity Services, and Credential Manager classes
 -keep class com.google.firebase.FirebaseApp { *; }
