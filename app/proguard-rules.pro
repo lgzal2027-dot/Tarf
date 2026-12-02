@@ -42,7 +42,12 @@
     public void set*(...);
 }
 
-# Keep Firebase Firestore, Google Identity Services, and Credential Manager classes
+# Keep Public & Private Member Chat package models, enums, states, and RPC helpers under R8
+-keep class com.example.publicchat.** { *; }
+
+# Keep Firebase Auth, Firebase Firestore, Google Identity Services, and Credential Manager classes
+-keep class com.google.firebase.FirebaseApp { *; }
+-keep class com.google.firebase.auth.** { *; }
 -keep class com.google.firebase.firestore.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class androidx.credentials.** { *; }

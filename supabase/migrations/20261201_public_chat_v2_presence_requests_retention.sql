@@ -1296,6 +1296,10 @@ $$;
 -- 7. Storage Policy for Temporary Guest Avatars (chat-guests/ prefix ONLY)
 -- ----------------------------------------------------------------------------
 
+-- Wrapped in a safe exception block: on hosted Supabase the SQL role running
+-- migrations may not own storage.objects ("must be owner of table objects",
+-- SQLSTATE 42501). In that case we only emit a NOTICE and continue so that
+-- Section 8 (GRANT EXECUTE on RPCs) is ALWAYS executed.
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'storage' AND tablename = 'objects') THEN
@@ -1320,6 +1324,9 @@ BEGIN
         AND name LIKE 'chat-guests/%'
       );
   END IF;
+EXCEPTION
+  WHEN insufficient_privilege THEN
+    RAISE NOTICE 'تخطي سياسات storage.objects لعدم ملكية الجدول - أضفها من لوحة Storage';
 END;
 $$;
 

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.BuildConfig
 import com.example.data.PhotoUploadCompressor
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -137,10 +138,16 @@ internal data class ResolvedFirebaseAuthToken(
 internal interface FirebaseAuthTokenProvider {
   fun currentUid(): String?
   suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken?
+
+  /** Firebase project id used by Supabase Third-Party Auth diagnostics (null = unknown). */
+  fun firebaseProjectId(): String? = null
 }
 
 internal object DefaultFirebaseAuthTokenProvider : FirebaseAuthTokenProvider {
   override fun currentUid(): String? = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+
+  override fun firebaseProjectId(): String? =
+    runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
   override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken? {
     val user = Firebase.auth.currentUser ?: return null
@@ -283,8 +290,7 @@ class SupabasePublicChatRepository internal constructor(
         if (retryError.category == SupabaseErrorCategory.JWT_REJECTED) {
           throw SupabaseHttpException(
             httpCode = retryError.httpCode,
-            message =
-              "رفض خادم Supabase رمز جلسة Firebase (خطأ مصادقة JWT) رغم تسجيل دخولك وتجديد الرمز. يرجى التأكد من تفعيل Firebase Third-Party Auth في إعدادات Supabase.",
+            message = firebaseThirdPartyAuthDiagnostic(retryError.httpCode),
             rawBody = retryError.rawBody,
             category = SupabaseErrorCategory.JWT_REJECTED,
             serverCode = retryError.serverCode,
@@ -295,15 +301,29 @@ class SupabasePublicChatRepository internal constructor(
     }
   }
 
+  /**
+   * Accurate diagnostic when Supabase rejects a *fresh* Firebase ID token: this almost always
+   * means Firebase Third-Party Auth is not enabled (or points to a different Firebase project)
+   * in Supabase Dashboard -> Authentication -> Third-Party Auth.
+   */
+  internal fun firebaseThirdPartyAuthDiagnostic(httpCode: Int): String {
+    val projectId = tokenProvider.firebaseProjectId() ?: DEFAULT_FIREBASE_PROJECT_ID
+    return "رفض خادم Supabase رمز جلسة Firebase (خطأ مصادقة JWT - رمز $httpCode) رغم تسجيل دخولك وتجديد الرمز. " +
+      "يرجى التأكد من تفعيل Firebase Third-Party Auth في إعدادات Supabase " +
+      "(Authentication ← Third-Party Auth ← Firebase) بمعرّف المشروع \"$projectId\"."
+  }
+
   private suspend fun <T> executePublicRequest(
     block: suspend (bearerToken: String?) -> T,
   ): T {
     val initialToken = resolveBearerToken(requireAuth = false, forceRefresh = false)
+    // For sb_publishable_... keys this is null => only the `apikey` header is sent (never a non-JWT Bearer).
     val anonToken = anonFallbackBearerToken()
     return try {
       block(initialToken)
     } catch (e: SupabaseHttpException) {
-      if (e.httpCode == 401 && initialToken != anonToken) {
+      val jwtRejected = e.httpCode == 401 || e.category == SupabaseErrorCategory.JWT_REJECTED
+      if (jwtRejected && initialToken != anonToken) {
         block(anonToken)
       } else {
         throw e
@@ -435,6 +455,10 @@ class SupabasePublicChatRepository internal constructor(
       parsed.contains("invalid claim", ignoreCase = true) ||
       parsed.contains("invalid jwt", ignoreCase = true) ||
       parsed.contains("JWT", ignoreCase = true) ||
+      rawBody.contains("InvalidJWT", ignoreCase = true) ||
+      parsed.contains("Invalid Compact JWS", ignoreCase = true) ||
+      parsed.contains("invalid signature", ignoreCase = true) ||
+      parsed.contains("Invalid API key", ignoreCase = true) ||
       parsed.contains("يرجى تسجيل الدخول بحسابك", ignoreCase = true)
     ) {
       return SupabaseErrorCategory.JWT_REJECTED
@@ -493,6 +517,82 @@ class SupabasePublicChatRepository internal constructor(
     }
   }
 
+  /**
+   * Precise Arabic message for Supabase Storage failures while uploading a guest avatar to
+   * `public-assets/chat-guests/...`. Distinguishes server configuration problems (missing bucket,
+   * missing Storage RLS policy, rejected API key) from user-side problems (photo too large).
+   */
+  internal fun describeGuestAvatarUploadFailure(httpCode: Int, rawBody: String): String {
+    val category = classifySupabaseError(rawBody, httpCode)
+    val parsed = extractRawServerMessage(rawBody)
+    val bucketMissing =
+      rawBody.contains("Bucket not found", ignoreCase = true) ||
+        rawBody.contains("NoSuchBucket", ignoreCase = true)
+    val tooLarge =
+      httpCode == 413 ||
+        parsed.contains("maximum allowed size", ignoreCase = true) ||
+        parsed.contains("Payload too large", ignoreCase = true) ||
+        rawBody.contains("EntityTooLarge", ignoreCase = true)
+    val badMime =
+      parsed.contains("mime type", ignoreCase = true) ||
+        rawBody.contains("InvalidMimeType", ignoreCase = true)
+
+    return when {
+      bucketMissing ->
+        "تعذر رفع الصورة الرمزية: حاوية التخزين \"$STORAGE_BUCKET\" غير موجودة في Supabase Storage. " +
+          "هذا إعداد في الخادم وليس مشكلة في صورتك؛ يجب على مدير التطبيق إنشاء الحاوية كحاوية عامة (Public)."
+      tooLarge ->
+        "حجم الصورة الرمزية أكبر من الحد المسموح به في التخزين، يرجى اختيار صورة أصغر والمحاولة مجدداً."
+      badMime ->
+        "نوع ملف الصورة غير مسموح به في حاوية التخزين، يرجى اختيار صورة بصيغة JPG أو PNG أو WEBP."
+      category == SupabaseErrorCategory.SQL_RLS_VIOLATION ||
+        category == SupabaseErrorCategory.SQL_FUNCTION_PERMISSION_DENIED ->
+        "تعذر رفع الصورة الرمزية: سياسة الأمان في Supabase Storage (RLS) تمنع رفع صور الزوار إلى المسار " +
+          "$STORAGE_BUCKET/chat-guests/ (رمز $httpCode). هذا إعداد في الخادم وليس مشكلة في صورتك؛ " +
+          "يجب على مدير التطبيق إضافة سياسة INSERT وSELECT للدورين anon وauthenticated على المسار chat-guests/% " +
+          "(ملف الترحيل 20261203_fix_rpc_grants_and_guest_chat.sql أو من لوحة Storage)."
+      category == SupabaseErrorCategory.JWT_REJECTED ->
+        "تعذر رفع الصورة الرمزية: رفض خادم التخزين مفتاح الوصول العام (رمز $httpCode). " +
+          "تحقق من صحة SUPABASE_ANON_KEY في إعدادات التطبيق (مفتاح anon بصيغة JWT أو مفتاح sb_publishable_)."
+      category == SupabaseErrorCategory.RATE_LIMITED ->
+        "محاولات رفع كثيرة خلال وقت قصير، يرجى الانتظار قليلاً ثم المحاولة مجدداً."
+      else ->
+        "تعذر رفع الصورة الرمزية إلى التخزين (رمز $httpCode)" +
+          (if (parsed.isNotBlank()) ": $parsed" else ".") +
+          " يرجى المحاولة مجدداً."
+    }
+  }
+
+  /**
+   * Rewrites guest RPC failures (anon role) into precise Arabic diagnostics. Business errors raised
+   * by the SQL functions themselves (already Arabic) are passed through unchanged.
+   */
+  private fun mapGuestRpcFailure(error: SupabaseHttpException, rpcName: String): Throwable {
+    val message =
+      when (error.category) {
+        SupabaseErrorCategory.SQL_FUNCTION_PERMISSION_DENIED ->
+          "لا يملك دور الزائر (anon) صلاحية تنفيذ الدالة $rpcName في Supabase (permission denied for function). " +
+            "هذا إعداد في الخادم؛ يجب على مدير التطبيق تطبيق ملف الترحيل 20261203_fix_rpc_grants_and_guest_chat.sql."
+        SupabaseErrorCategory.MISSING_RPC_OR_TABLE ->
+          "الدالة $rpcName غير موجودة في قاعدة بيانات Supabase أو لم يُحدَّث مخطط PostgREST بعد (رمز ${error.httpCode}). " +
+            "يجب تطبيق ملفات الترحيل 20261201 و20261203 ثم إعادة المحاولة."
+        SupabaseErrorCategory.JWT_REJECTED ->
+          "رفض خادم Supabase مفتاح الوصول العام لجلسة الزائر (رمز ${error.httpCode}). " +
+            "تحقق من صحة SUPABASE_ANON_KEY في إعدادات التطبيق (مفتاح anon بصيغة JWT أو مفتاح sb_publishable_)."
+        SupabaseErrorCategory.SQL_RLS_VIOLATION ->
+          "منعت سياسة الأمان في قاعدة البيانات (RLS) تنفيذ $rpcName لجلسة الزائر (رمز ${error.httpCode}). " +
+            "يجب على مدير التطبيق تطبيق ملف الترحيل 20261203_fix_rpc_grants_and_guest_chat.sql."
+        else -> return error
+      }
+    return SupabaseHttpException(
+      httpCode = error.httpCode,
+      message = message,
+      rawBody = error.rawBody,
+      category = error.category,
+      serverCode = error.serverCode,
+    )
+  }
+
   override suspend fun uploadGuestAvatar(
     sessionId: String,
     localPhotoUri: String,
@@ -500,50 +600,79 @@ class SupabasePublicChatRepository internal constructor(
     withContext(ioDispatcher) {
       runSuspendCatching {
         val ctx = appContext ?: error("سياق التطبيق غير متوفر لرفع الصورة.")
-        val cleanId = sessionId.trim()
-        require(SAFE_ID_REGEX.matches(cleanId)) { "معرّف جلسة الزائر غير صالح." }
-
-        val compressedBytes = PhotoUploadCompressor.compressAndValidate(ctx, localPhotoUri).getOrThrow()
-        val objectPath = "chat-guests/$cleanId/avatar.jpg"
-        val baseUrl = requireBaseHttpUrl()
-        val uploadUrl =
-          baseUrl
-            .newBuilder()
-            .addPathSegments("storage/v1/object")
-            .addPathSegment(STORAGE_BUCKET)
-            .addPathSegment("chat-guests")
-            .addPathSegment(cleanId)
-            .addPathSegment("avatar.jpg")
-            .build()
-
-        executePublicRequest { token ->
-          val request =
-            Request.Builder()
-              .url(uploadUrl)
-              .post(compressedBytes.toRequestBody(JPEG_MEDIA_TYPE))
-              .applySupabaseHeaders(token)
-              .header("x-upsert", "true")
-              .build()
-          executeRequest(request)
-        }
-
-        val publicUrl =
-          baseUrl
-            .newBuilder()
-            .addPathSegments("storage/v1/object/public")
-            .addPathSegment(STORAGE_BUCKET)
-            .addPathSegment("chat-guests")
-            .addPathSegment(cleanId)
-            .addPathSegment("avatar.jpg")
-            .build()
-            .toString()
-
-        UploadedGuestAvatar(
-          publicUrl = publicUrl,
-          storagePath = objectPath,
-        )
+        val compressedBytes =
+          PhotoUploadCompressor.compressAndValidate(ctx, localPhotoUri).getOrElse { err ->
+            throw IOException(
+              err.message?.takeIf { msg -> msg.any { it in '\u0600'..'\u06FF' } }
+                ?: "تعذر قراءة الصورة المختارة من الهاتف، يرجى اختيار صورة أخرى.",
+              err,
+            )
+          }
+        uploadGuestAvatarBytes(sessionId, compressedBytes)
       }
     }
+
+  /** Network part of the guest avatar upload (separated for wire-level unit tests). */
+  internal suspend fun uploadGuestAvatarBytes(
+    sessionId: String,
+    compressedBytes: ByteArray,
+  ): UploadedGuestAvatar {
+    val cleanId = sessionId.trim()
+    require(SAFE_ID_REGEX.matches(cleanId)) { "معرّف جلسة الزائر غير صالح." }
+
+    val objectPath = "chat-guests/$cleanId/avatar.jpg"
+    val baseUrl = requireBaseHttpUrl()
+    val uploadUrl =
+      baseUrl
+        .newBuilder()
+        .addPathSegments("storage/v1/object")
+        .addPathSegment(STORAGE_BUCKET)
+        .addPathSegment("chat-guests")
+        .addPathSegment(cleanId)
+        .addPathSegment("avatar.jpg")
+        .build()
+
+    try {
+      executePublicRequest { token ->
+        val request =
+          Request.Builder()
+            .url(uploadUrl)
+            .post(compressedBytes.toRequestBody(JPEG_MEDIA_TYPE))
+            .applySupabaseHeaders(token)
+            // Each draft guest session has a brand-new UUID path, so plain INSERT is enough.
+            // x-upsert=true would additionally require an UPDATE policy on storage.objects.
+            .header("x-upsert", "false")
+            .header("cache-control", "3600")
+            .build()
+        executeRequest(request)
+      }
+    } catch (e: SupabaseHttpException) {
+      val alreadyUploaded =
+        e.httpCode == 409 ||
+          e.rawBody.contains("\"Duplicate\"", ignoreCase = true) ||
+          e.rawBody.contains("already exists", ignoreCase = true)
+      // A retried request whose first attempt already stored OUR unique object is a success.
+      if (!alreadyUploaded) {
+        throw IOException(describeGuestAvatarUploadFailure(e.httpCode, e.rawBody), e)
+      }
+    }
+
+    val publicUrl =
+      baseUrl
+        .newBuilder()
+        .addPathSegments("storage/v1/object/public")
+        .addPathSegment(STORAGE_BUCKET)
+        .addPathSegment("chat-guests")
+        .addPathSegment(cleanId)
+        .addPathSegment("avatar.jpg")
+        .build()
+        .toString()
+
+    return UploadedGuestAvatar(
+      publicUrl = publicUrl,
+      storagePath = objectPath,
+    )
+  }
 
   override suspend fun fetchRecentPublicMessages(
     limit: Int,
@@ -597,24 +726,30 @@ class SupabasePublicChatRepository internal constructor(
             .addPathSegments("rest/v1/rpc/upsert_public_chat_guest_session_v2")
             .build()
         val payloadStr =
-          JSONObject().apply {
-            put("p_session_id", session.sessionId)
-            put("p_session_token", session.sessionToken)
-            put("p_nickname", session.nickname)
-            put("p_avatar_url", PublicChatValidators.sanitizeAvatarUrl(session.avatarUrl) ?: JSONObject.NULL)
-            put("p_avatar_storage_path", session.avatarStoragePath ?: JSONObject.NULL)
-            put("p_color_key", ChatColorOption.fromKey(session.colorKey).key)
-          }.toString()
+          encodeJsonObject(
+            linkedMapOf(
+              "p_session_id" to session.sessionId,
+              "p_session_token" to session.sessionToken,
+              "p_nickname" to session.nickname,
+              "p_avatar_url" to PublicChatValidators.sanitizeAvatarUrl(session.avatarUrl),
+              "p_avatar_storage_path" to session.avatarStoragePath,
+              "p_color_key" to ChatColorOption.fromKey(session.colorKey).key,
+            ),
+          )
 
         val responseBody =
-          executePublicRequest { token ->
-            val request =
-              Request.Builder()
-                .url(url)
-                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                .applySupabaseHeaders(token)
-                .build()
-            executeRequest(request)
+          try {
+            executePublicRequest { token ->
+              val request =
+                Request.Builder()
+                  .url(url)
+                  .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                  .applySupabaseHeaders(token)
+                  .build()
+              executeRequest(request)
+            }
+          } catch (e: SupabaseHttpException) {
+            throw mapGuestRpcFailure(e, "upsert_public_chat_guest_session_v2")
           }
 
         val arr = JSONArray(responseBody)
@@ -731,22 +866,28 @@ class SupabasePublicChatRepository internal constructor(
             .build()
 
         val payloadStr =
-          JSONObject().apply {
-            put("p_session_id", session.sessionId)
-            put("p_session_token", session.sessionToken)
-            put("p_body", cleanBody)
-            put("p_client_nonce", clientNonce)
-          }.toString()
+          encodeJsonObject(
+            linkedMapOf(
+              "p_session_id" to session.sessionId,
+              "p_session_token" to session.sessionToken,
+              "p_body" to cleanBody,
+              "p_client_nonce" to clientNonce,
+            ),
+          )
 
         val responseBody =
-          executePublicRequest { token ->
-            val request =
-              Request.Builder()
-                .url(url)
-                .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
-                .applySupabaseHeaders(token)
-                .build()
-            executeRequest(request)
+          try {
+            executePublicRequest { token ->
+              val request =
+                Request.Builder()
+                  .url(url)
+                  .post(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+                  .applySupabaseHeaders(token)
+                  .build()
+              executeRequest(request)
+            }
+          } catch (e: SupabaseHttpException) {
+            throw mapGuestRpcFailure(e, "send_public_chat_message_guest_v2")
           }
 
         parseSinglePublicMessageResponse(responseBody)
@@ -1323,6 +1464,7 @@ class SupabasePublicChatRepository internal constructor(
 
   companion object {
     private const val STORAGE_BUCKET = "public-assets"
+    internal const val DEFAULT_FIREBASE_PROJECT_ID = "nudity-and-beauty"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val JPEG_MEDIA_TYPE = "image/jpeg".toMediaType()
     private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_.-]{1,128}$")

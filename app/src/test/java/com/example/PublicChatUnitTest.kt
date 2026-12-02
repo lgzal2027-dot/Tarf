@@ -1873,6 +1873,148 @@ class PublicChatUnitTest {
       assertNull(mainVm.uiState.value.selectedChatAd)
       assertFalse(publicVm.uiState.value.isPublicChatOpen)
     }
+
+  @Test
+  fun `guest path handles sb_publishable and JWT anon keys cleanly and maps Storage RLS and RPC permission errors`() =
+    runTest {
+      val receivedAuthHeaders = mutableListOf<String?>()
+      val receivedApiKeys = mutableListOf<String?>()
+      val receivedUpsertHeaders = mutableListOf<String?>()
+      val receivedPaths = mutableListOf<String>()
+      var storageMode = "ok"
+      var rpcMode = "ok"
+
+      val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/") { exchange ->
+        val path = exchange.requestURI.path
+        receivedPaths += path
+        receivedAuthHeaders += exchange.requestHeaders.getFirst("Authorization")
+        receivedApiKeys += exchange.requestHeaders.getFirst("apikey")
+        receivedUpsertHeaders += exchange.requestHeaders.getFirst("x-upsert")
+        exchange.requestBody.readBytes()
+
+        val (status, respBody) =
+          when {
+            path.startsWith("/storage/v1/object/public-assets/chat-guests/") -> {
+              when (storageMode) {
+                "rls" -> 403 to """{"statusCode":"403","error":"Unauthorized","message":"new row violates row-level security policy"}"""
+                "missing_bucket" -> 404 to """{"statusCode":"404","error":"Bucket not found","message":"Bucket not found"}"""
+                else -> 200 to """{"Key":"public-assets/chat-guests/sess_1/avatar.jpg"}"""
+              }
+            }
+            path == "/rest/v1/rpc/upsert_public_chat_guest_session_v2" -> {
+              when (rpcMode) {
+                "grant_denied" -> 403 to """{"code":"42501","message":"permission denied for function upsert_public_chat_guest_session_v2"}"""
+                else -> 200 to """[{"session_id":"11111111-1111-1111-1111-111111111111","nickname":"زائر جديد","avatar_url":"https://example.com/a.jpg","color_key":"cyan","created_at":"2026-12-03T12:00:00Z"}]"""
+              }
+            }
+            path == "/rest/v1/rpc/send_public_chat_message_guest_v2" -> {
+              when (rpcMode) {
+                "grant_denied" -> 403 to """{"code":"42501","message":"permission denied for function send_public_chat_message_guest_v2"}"""
+                else -> 200 to """[{"id":"msg_g_1","sender_type":"guest","guest_session_id":"11111111-1111-1111-1111-111111111111","display_name":"زائر جديد","avatar_url":"https://example.com/a.jpg","color_key":"cyan","body":"مرحبا بالجميع","client_nonce":"n_g_1","created_at":"2026-12-03T12:00:01Z"}]"""
+              }
+            }
+            else -> 404 to """{"message":"Not found"}"""
+          }
+
+        val bytes = respBody.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+      }
+      server.start()
+
+      try {
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val noUserProvider =
+          object : FirebaseAuthTokenProvider {
+            override fun currentUid(): String? = null
+            override suspend fun getIdToken(forceRefresh: Boolean): ResolvedFirebaseAuthToken? = null
+          }
+
+        // 1. Modern sb_publishable_... key: sends apikey ONLY (NO non-JWT Authorization: Bearer header) and x-upsert: false
+        val publishableKey = "sb_publishable_test_key_123456"
+        val publishableRepo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = publishableKey,
+            ioDispatcher = testDispatcher,
+            tokenProvider = noUserProvider,
+          )
+        val uploaded = publishableRepo.uploadGuestAvatarBytes("sess_1", byteArrayOf(1, 2, 3))
+        assertEquals("chat-guests/sess_1/avatar.jpg", uploaded.storagePath)
+        assertEquals(publishableKey, receivedApiKeys.last())
+        assertNull(receivedAuthHeaders.last())
+        assertEquals("false", receivedUpsertHeaders.last())
+
+        val guestSession =
+          GuestChatSession(
+            sessionId = "11111111-1111-1111-1111-111111111111",
+            sessionToken = "tok_123456789012345678901234567890",
+            nickname = "زائر جديد",
+            avatarUrl = uploaded.publicUrl,
+            avatarStoragePath = uploaded.storagePath,
+            colorKey = "cyan",
+          )
+        val pathsBeforeReg = receivedPaths.size
+        publishableRepo.registerOrUpdateGuestSession(guestSession)
+        assertEquals(pathsBeforeReg + 1, receivedPaths.size)
+        assertEquals("/rest/v1/rpc/upsert_public_chat_guest_session_v2", receivedPaths.last())
+        assertEquals(publishableKey, receivedApiKeys.last())
+        assertNull(receivedAuthHeaders.last())
+
+        val pathsBeforeSend = receivedPaths.size
+        publishableRepo.sendPublicMessageAsGuest(guestSession, "مرحبا بالجميع", "n_g_1")
+        assertEquals(pathsBeforeSend + 1, receivedPaths.size)
+        assertEquals("/rest/v1/rpc/send_public_chat_message_guest_v2", receivedPaths.last())
+        assertEquals(publishableKey, receivedApiKeys.last())
+        assertNull(receivedAuthHeaders.last())
+
+        // 2. Legacy JWT anon key (eyJ...): sends BOTH apikey and Authorization: Bearer <anonJwt>
+        val legacyJwtKey = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig123"
+        val legacyRepo =
+          SupabasePublicChatRepository(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = legacyJwtKey,
+            ioDispatcher = testDispatcher,
+            tokenProvider = noUserProvider,
+          )
+        legacyRepo.uploadGuestAvatarBytes("sess_2", byteArrayOf(4, 5, 6))
+        assertEquals(legacyJwtKey, receivedApiKeys.last())
+        assertEquals("Bearer $legacyJwtKey", receivedAuthHeaders.last())
+
+        // 3. Storage RLS violation -> crisp Arabic message naming chat-guests/ and 20261203 migration
+        storageMode = "rls"
+        val rlsErr =
+          runCatching { publishableRepo.uploadGuestAvatarBytes("sess_3", byteArrayOf(7, 8, 9)) }.exceptionOrNull()
+        assertNotNull(rlsErr)
+        assertTrue(rlsErr!!.message.orEmpty().contains("chat-guests/"))
+        assertTrue(rlsErr.message.orEmpty().contains("20261203_fix_rpc_grants_and_guest_chat.sql"))
+
+        // 4. Storage missing bucket -> crisp Arabic message naming public-assets
+        storageMode = "missing_bucket"
+        val bucketErr =
+          runCatching { publishableRepo.uploadGuestAvatarBytes("sess_4", byteArrayOf(7, 8, 9)) }.exceptionOrNull()
+        assertNotNull(bucketErr)
+        assertTrue(bucketErr!!.message.orEmpty().contains("public-assets"))
+
+        // 5. Guest RPC permission denied (42501) -> crisp Arabic message naming anon & 20261203 migration
+        rpcMode = "grant_denied"
+        val rpcGrantRes = publishableRepo.registerOrUpdateGuestSession(guestSession)
+        assertTrue(rpcGrantRes.isFailure)
+        val rpcGrantMsg = rpcGrantRes.exceptionOrNull()?.message.orEmpty()
+        assertTrue(rpcGrantMsg.contains("anon"))
+        assertTrue(rpcGrantMsg.contains("20261203_fix_rpc_grants_and_guest_chat.sql"))
+
+        // 6. Firebase Third-Party Auth diagnostic explicitly references nudity-and-beauty
+        val diag = publishableRepo.firebaseThirdPartyAuthDiagnostic(401)
+        assertTrue(diag.contains("Firebase Third-Party Auth"))
+        assertTrue(diag.contains("nudity-and-beauty"))
+      } finally {
+        server.stop(0)
+      }
+    }
 }
+
 
 
