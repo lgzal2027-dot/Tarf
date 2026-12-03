@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -39,8 +40,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -81,19 +85,62 @@ enum class LiveChatTextColor(
     val key: String,
     val labelAr: String,
     val swatchColor: Color,
-    val messageColor: Color?
+    val messageColor: Color?,
+    val isDarkSwatch: Boolean = false
 ) {
-    DEFAULT("default", "تلقائي", Color(0xFFE2E8F0), null),
-    SKY("sky", "سماوي", Color(0xFF38BDF8), Color(0xFF7DD3FC)),
-    GOLD("gold", "ذهبي", Color(0xFFFACC15), Color(0xFFFDE047)),
-    PINK("pink", "وردي", Color(0xFFF472B6), Color(0xFFF9A8D4)),
-    EMERALD("emerald", "زمردي", Color(0xFF34D399), Color(0xFF6EE7B7)),
-    PURPLE("purple", "بنفسجي", Color(0xFFC084FC), Color(0xFFE9D5FF)),
-    ORANGE("orange", "برتقالي", Color(0xFFFB923C), Color(0xFFFDBA74)),
-    CORAL("coral", "أحمر", Color(0xFFFB7185), Color(0xFFFDA4AF));
+    DEFAULT("default", "تلقائي", Color(0xFFE2E8F0), null, false),
+    WHITE("white", "أبيض", Color(0xFFFFFFFF), Color(0xFFFFFFFF), false),
+    BLACK("black", "أسود", Color(0xFF0F172A), Color(0xFF0F172A), true),
+    SKY("sky", "سماوي", Color(0xFF38BDF8), Color(0xFF7DD3FC), false),
+    BLUE("blue", "أزرق", Color(0xFF2563EB), Color(0xFF60A5FA), true),
+    GOLD("gold", "ذهبي", Color(0xFFFACC15), Color(0xFFFDE047), false),
+    YELLOW("yellow", "أصفر", Color(0xFFFEF08A), Color(0xFFFEF08A), false),
+    PINK("pink", "وردي", Color(0xFFF472B6), Color(0xFFF9A8D4), false),
+    EMERALD("emerald", "زمردي", Color(0xFF34D399), Color(0xFF6EE7B7), false),
+    GREEN("green", "أخضر", Color(0xFF22C55E), Color(0xFF86EFAC), false),
+    PURPLE("purple", "بنفسجي", Color(0xFFC084FC), Color(0xFFE9D5FF), false),
+    ORANGE("orange", "برتقالي", Color(0xFFFB923C), Color(0xFFFDBA74), false),
+    CORAL("coral", "أحمر", Color(0xFFEF4444), Color(0xFFFCA5A5), true),
+    CYAN("cyan", "فيروزي", Color(0xFF06B6D4), Color(0xFF67E8F9), false),
+    BROWN("brown", "بني", Color(0xFFA16207), Color(0xFFD97706), true),
+    GRAY("gray", "رمادي", Color(0xFF94A3B8), Color(0xFFCBD5E1), false);
 
     companion object {
         fun fromKey(raw: String?): LiveChatTextColor {
+            val normalized = raw?.trim()?.lowercase(Locale.US).orEmpty()
+            return entries.firstOrNull { it.key == normalized } ?: DEFAULT
+        }
+    }
+}
+
+enum class LiveChatBubbleColor(
+    val key: String,
+    val labelAr: String,
+    val swatchColor: Color,
+    val bubbleColor: Color?,
+    val isLight: Boolean = false
+) {
+    DEFAULT("default", "افتراضي", Color(0xFF4F46E5), null, false),
+    INDIGO("indigo", "نيلي", Color(0xFF4338CA), Color(0xFF4338CA), false),
+    BLUE("blue", "أزرق", Color(0xFF1D4ED8), Color(0xFF1D4ED8), false),
+    SKY("sky", "سماوي", Color(0xFF0284C7), Color(0xFF0284C7), false),
+    TEAL("teal", "فيروزي", Color(0xFF0F766E), Color(0xFF0F766E), false),
+    EMERALD("emerald", "زمردي", Color(0xFF047857), Color(0xFF047857), false),
+    GREEN("green", "أخضر", Color(0xFF15803D), Color(0xFF15803D), false),
+    PURPLE("purple", "بنفسجي", Color(0xFF7E22CE), Color(0xFF7E22CE), false),
+    VIOLET("violet", "أرجواني", Color(0xFF6D28D9), Color(0xFF6D28D9), false),
+    PINK("pink", "وردي", Color(0xFFBE185D), Color(0xFFBE185D), false),
+    CRIMSON("crimson", "عنابي", Color(0xFF9F1239), Color(0xFF9F1239), false),
+    RED("red", "أحمر", Color(0xFFB91C1C), Color(0xFFB91C1C), false),
+    ORANGE("orange", "برتقالي", Color(0xFFC2410C), Color(0xFFC2410C), false),
+    AMBER("amber", "ذهبي", Color(0xFFB45309), Color(0xFFB45309), false),
+    SLATE("slate", "رمادي", Color(0xFF334155), Color(0xFF334155), false),
+    BLACK("black", "أسود", Color(0xFF0F172A), Color(0xFF0F172A), false),
+    WHITE("white", "أبيض", Color(0xFFF8FAFC), Color(0xFFF8FAFC), true),
+    CREAM("cream", "كريمي", Color(0xFFFEF3C7), Color(0xFFFEF3C7), true);
+
+    companion object {
+        fun fromKey(raw: String?): LiveChatBubbleColor {
             val normalized = raw?.trim()?.lowercase(Locale.US).orEmpty()
             return entries.firstOrNull { it.key == normalized } ?: DEFAULT
         }
@@ -107,10 +154,14 @@ data class LiveChatMessage(
     val senderFlag: String = "",
     val text: String = "",
     val textColorKey: String = LiveChatTextColor.DEFAULT.key,
+    val bubbleColorKey: String = LiveChatBubbleColor.DEFAULT.key,
     val timestamp: Long = System.currentTimeMillis()
 ) {
     val textColorOption: LiveChatTextColor
         get() = LiveChatTextColor.fromKey(textColorKey)
+
+    val bubbleColorOption: LiveChatBubbleColor
+        get() = LiveChatBubbleColor.fromKey(bubbleColorKey)
 
     fun formattedTime(): String {
         val sdf = SimpleDateFormat("hh:mm a", Locale.forLanguageTag("ar"))
@@ -174,6 +225,12 @@ class LiveChatViewModel(
         )
     val selectedTextColorKey: StateFlow<String> = _selectedTextColorKey.asStateFlow()
 
+    private val _selectedBubbleColorKey =
+        MutableStateFlow(
+            LiveChatBubbleColor.fromKey(prefs?.getString(KEY_BUBBLE_COLOR, LiveChatBubbleColor.DEFAULT.key)).key
+        )
+    val selectedBubbleColorKey: StateFlow<String> = _selectedBubbleColorKey.asStateFlow()
+
     private val _isSettingsDialogOpen = MutableStateFlow(false)
     val isSettingsDialogOpen: StateFlow<Boolean> = _isSettingsDialogOpen.asStateFlow()
 
@@ -233,7 +290,7 @@ class LiveChatViewModel(
         val url =
             urlBase.newBuilder()
                 .addPathSegments("rest/v1/live_chat_messages")
-                .addQueryParameter("select", "id,sender_id,sender_name,sender_flag,text,text_color,created_at")
+                .addQueryParameter("select", "id,sender_id,sender_name,sender_flag,text,text_color,bubble_color,created_at")
                 .addQueryParameter("order", "created_at.desc")
                 .addQueryParameter("limit", "60")
                 .build()
@@ -409,14 +466,21 @@ class LiveChatViewModel(
         _isSettingsDialogOpen.value = false
     }
 
-    fun saveChatPreferences(displayName: String, colorKey: String) {
+    fun saveChatPreferences(
+        displayName: String,
+        colorKey: String,
+        bubbleColorKey: String = _selectedBubbleColorKey.value
+    ) {
         val cleanName = displayName.trim().take(60)
         val cleanColor = LiveChatTextColor.fromKey(colorKey).key
+        val cleanBubble = LiveChatBubbleColor.fromKey(bubbleColorKey).key
         _customDisplayName.value = cleanName
         _selectedTextColorKey.value = cleanColor
+        _selectedBubbleColorKey.value = cleanBubble
         prefs?.edit()
             ?.putString(KEY_DISPLAY_NAME, cleanName)
             ?.putString(KEY_TEXT_COLOR, cleanColor)
+            ?.putString(KEY_BUBBLE_COLOR, cleanBubble)
             ?.apply()
         _isSettingsDialogOpen.value = false
     }
@@ -441,6 +505,7 @@ class LiveChatViewModel(
         val cleanSenderName = effectiveName.ifBlank { "عضو" }.take(60)
         val cleanFlag = currentUserFlag.trim().take(16)
         val colorKey = LiveChatTextColor.fromKey(_selectedTextColorKey.value).key
+        val bubbleKey = LiveChatBubbleColor.fromKey(_selectedBubbleColorKey.value).key
 
         _errorMessage.value = null
         _draftText.value = ""
@@ -452,7 +517,8 @@ class LiveChatViewModel(
                 cleanSenderId = cleanSenderId,
                 cleanSenderName = cleanSenderName,
                 cleanFlag = cleanFlag,
-                textColorKey = colorKey
+                textColorKey = colorKey,
+                bubbleColorKey = bubbleKey
             )
         }
     }
@@ -463,7 +529,8 @@ class LiveChatViewModel(
         cleanSenderId: String,
         cleanSenderName: String,
         cleanFlag: String = "",
-        textColorKey: String = _selectedTextColorKey.value
+        textColorKey: String = _selectedTextColorKey.value,
+        bubbleColorKey: String = _selectedBubbleColorKey.value
     ): Boolean {
         val urlBase = baseUrl ?: run {
             _errorMessage.value = "إعدادات Supabase غير مكتملة (SUPABASE_URL / SUPABASE_ANON_KEY)."
@@ -471,13 +538,15 @@ class LiveChatViewModel(
         }
         val url = urlBase.newBuilder().addPathSegments("rest/v1/live_chat_messages").build()
         val safeColor = LiveChatTextColor.fromKey(textColorKey).key
+        val safeBubble = LiveChatBubbleColor.fromKey(bubbleColorKey).key
         val payload =
             "{" +
                 """"sender_id":${jsonString(cleanSenderId)},""" +
                 """"sender_name":${jsonString(cleanSenderName)},""" +
                 """"sender_flag":${jsonString(cleanFlag)},""" +
                 """"text":${jsonString(cleanText.take(500))},""" +
-                """"text_color":${jsonString(safeColor)}""" +
+                """"text_color":${jsonString(safeColor)},""" +
+                """"bubble_color":${jsonString(safeBubble)}""" +
                 "}"
 
         val result =
@@ -553,6 +622,7 @@ class LiveChatViewModel(
         private const val PREFS_NAME = "taaruf_live_chat_prefs"
         private const val KEY_DISPLAY_NAME = "custom_display_name"
         private const val KEY_TEXT_COLOR = "selected_text_color"
+        private const val KEY_BUBBLE_COLOR = "selected_bubble_color"
 
         fun factory(appContext: Context? = null): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
@@ -610,6 +680,7 @@ class LiveChatViewModel(
             val senderName = obj.optString("sender_name", "عضو").trim().ifBlank { "عضو" }
             val senderFlag = obj.optString("sender_flag", "").trim()
             val textColorKey = LiveChatTextColor.fromKey(obj.optString("text_color", "default")).key
+            val bubbleColorKey = LiveChatBubbleColor.fromKey(obj.optString("bubble_color", "default")).key
             val createdAtIso = obj.optString("created_at", "").trim()
             val ts = parseIsoTimestampMs(createdAtIso) ?: System.currentTimeMillis()
             return LiveChatMessage(
@@ -619,6 +690,7 @@ class LiveChatViewModel(
                 senderFlag = senderFlag,
                 text = text,
                 textColorKey = textColorKey,
+                bubbleColorKey = bubbleColorKey,
                 timestamp = ts
             )
         }
@@ -793,11 +865,22 @@ fun MinimizedLiveChatCard(
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         lastTwo.forEach { msg ->
                             val isMe = msg.senderId == currentUserId
+                            val customBubble = msg.bubbleColorOption
+                            val rowBg =
+                                customBubble.bubbleColor?.copy(alpha = 0.85f)
+                                    ?: MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            val nameColor =
+                                if (customBubble.isLight) Color(0xFF0F172A) else Color.White
+                            val bodyColor =
+                                msg.textColorOption.messageColor
+                                    ?: if (customBubble.isLight) Color(0xFF1E293B) else MaterialTheme.colorScheme.onSurface
+                            val timeColor =
+                                if (customBubble.isLight) Color(0xFF475569) else MaterialTheme.colorScheme.onSurfaceVariant
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                    .background(rowBg)
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -818,18 +901,29 @@ fun MinimizedLiveChatCard(
                                 }
 
                                 Text(
-                                    text = "${msg.senderName}: ${msg.text}",
+                                    text = buildAnnotatedString {
+                                        withStyle(
+                                            SpanStyle(
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = nameColor
+                                            )
+                                        ) {
+                                            append("${msg.senderName}: ")
+                                        }
+                                        withStyle(SpanStyle(color = bodyColor)) {
+                                            append(msg.text)
+                                        }
+                                    },
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    color = msg.textColorOption.messageColor ?: MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.weight(1f)
                                 )
 
                                 Text(
                                     text = msg.formattedTime(),
                                     fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = timeColor
                                 )
                             }
                         }
@@ -1006,9 +1100,9 @@ fun FullScreenLiveChatOverlay(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 6.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     items(messages, key = { it.id }) { msg ->
                         val isMe = msg.senderId == currentUserId
@@ -1075,57 +1169,78 @@ fun FullScreenLiveChatOverlay(
 
 @Composable
 private fun ChatBubbleItem(message: LiveChatMessage, isMe: Boolean) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isMe) Arrangement.Start else Arrangement.End
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 290.dp)
-                .clip(
-                    RoundedCornerShape(
-                        topStart = 16.dp,
-                        topEnd = 16.dp,
-                        bottomStart = if (isMe) 4.dp else 16.dp,
-                        bottomEnd = if (isMe) 16.dp else 4.dp
-                    )
-                )
-                .background(
-                    if (isMe) Color(0xFF4F46E5) else MaterialTheme.colorScheme.surfaceVariant
-                )
-                .border(
-                    width = if (isMe) 0.dp else 0.5.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                    shape = RoundedCornerShape(16.dp)
-                )
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            if (!isMe) {
-                Text(
-                    text = "${message.senderName} ${message.senderFlag}".trim(),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF4F46E5),
-                    modifier = Modifier.padding(bottom = 2.dp)
-                )
-            }
+    val bubbleOption = message.bubbleColorOption
+    val bubbleBg =
+        bubbleOption.bubbleColor
+            ?: if (isMe) Color(0xFF4F46E5) else MaterialTheme.colorScheme.surfaceVariant
+    val isLightBubble = bubbleOption.isLight
+    val senderNameColor =
+        when {
+            isLightBubble -> Color(0xFF0F172A)
+            isMe || bubbleOption.bubbleColor != null -> Color.White
+            else -> Color(0xFFA5B4FC)
+        }
+    val defaultBodyColor =
+        when {
+            isLightBubble -> Color(0xFF1E293B)
+            isMe || bubbleOption.bubbleColor != null -> Color.White
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+    val bodyColor = message.textColorOption.messageColor ?: defaultBodyColor
+    val timeColor =
+        when {
+            isLightBubble -> Color(0xFF475569)
+            isMe || bubbleOption.bubbleColor != null -> Color.White.copy(alpha = 0.78f)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        }
 
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bubbleBg)
+            .border(
+                width = 0.7.dp,
+                color = if (isLightBubble) {
+                    Color(0xFF94A3B8).copy(alpha = 0.45f)
+                } else {
+                    Color.White.copy(alpha = 0.14f)
+                },
+                shape = RoundedCornerShape(12.dp)
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                text = message.text,
-                fontSize = 14.sp,
-                color = message.textColorOption.messageColor
-                    ?: if (isMe) Color.White else MaterialTheme.colorScheme.onSurface
+                text = "${message.senderName} ${message.senderFlag}".trim(),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = senderNameColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
 
             Text(
                 text = message.formattedTime(),
                 fontSize = 10.sp,
-                color = if (isMe) Color.White.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .padding(top = 4.dp)
+                color = timeColor,
+                modifier = Modifier.padding(start = 8.dp)
             )
         }
+
+        Text(
+            text = message.text,
+            fontSize = 14.sp,
+            lineHeight = 19.sp,
+            color = bodyColor,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -1133,13 +1248,17 @@ private fun ChatBubbleItem(message: LiveChatMessage, isMe: Boolean) {
 fun LiveChatSettingsDialog(
     initialName: String,
     initialColorKey: String,
+    initialBubbleColorKey: String = LiveChatBubbleColor.DEFAULT.key,
     isSignedInUser: Boolean,
-    onSave: (displayName: String, colorKey: String) -> Unit,
+    onSave: (displayName: String, colorKey: String, bubbleColorKey: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var nameInput by remember(initialName) { mutableStateOf(initialName) }
     var selectedColor by remember(initialColorKey) {
         mutableStateOf(LiveChatTextColor.fromKey(initialColorKey))
+    }
+    var selectedBubbleColor by remember(initialBubbleColorKey) {
+        mutableStateOf(LiveChatBubbleColor.fromKey(initialBubbleColorKey))
     }
 
     AlertDialog(
@@ -1167,8 +1286,11 @@ fun LiveChatSettingsDialog(
         text = {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     OutlinedTextField(
                         value = nameInput,
@@ -1192,35 +1314,69 @@ fun LiveChatSettingsDialog(
                         shape = RoundedCornerShape(14.dp)
                     )
 
+                    // Live full-width preview bubble
+                    val previewBg = selectedBubbleColor.bubbleColor ?: Color(0xFF4F46E5)
+                    val previewIsLight = selectedBubbleColor.isLight
+                    val previewNameColor = if (previewIsLight) Color(0xFF0F172A) else Color.White
+                    val previewTextColor =
+                        selectedColor.messageColor
+                            ?: if (previewIsLight) Color(0xFF1E293B) else Color.White
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(previewBg)
+                            .border(
+                                width = 0.8.dp,
+                                color = if (previewIsLight) Color(0xFF94A3B8) else Color.White.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = nameInput.trim().ifBlank { if (isSignedInUser) "اسم حسابك" else "زائر" },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = previewNameColor
+                        )
+                        Text(
+                            text = "معاينة شكل رسالتك ولون الفقاعة والخط ✨",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = previewTextColor
+                        )
+                    }
+
                     Text(
-                        text = "اختر لون الخط في رسائلك:",
+                        text = "لون الفقاعة:",
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        LiveChatTextColor.entries.chunked(4).forEach { rowColors ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiveChatBubbleColor.entries.chunked(4).forEach { rowColors ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 rowColors.forEach { option ->
-                                    val isSelected = option == selectedColor
+                                    val isSelected = option == selectedBubbleColor
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.clickable { selectedColor = option }
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.clickable { selectedBubbleColor = option }
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(36.dp)
+                                                .size(34.dp)
                                                 .clip(CircleShape)
                                                 .background(option.swatchColor)
                                                 .border(
                                                     width = if (isSelected) 2.5.dp else 1.dp,
-                                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.25f),
+                                                    color = if (isSelected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f),
                                                     shape = CircleShape
                                                 ),
                                             contentAlignment = Alignment.Center
@@ -1229,7 +1385,7 @@ fun LiveChatSettingsDialog(
                                                 Icon(
                                                     imageVector = Icons.Default.Check,
                                                     contentDescription = option.labelAr,
-                                                    tint = Color(0xFF0F172A),
+                                                    tint = if (option.isLight) Color(0xFF0F172A) else Color.White,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -1250,26 +1406,61 @@ fun LiveChatSettingsDialog(
                         }
                     }
 
-                    // Live preview bubble
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF4F46E5))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = nameInput.trim().ifBlank { if (isSignedInUser) "اسم حسابك" else "زائر" },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
-                            Text(
-                                text = "معاينة لون خط رسالتك في الدردشة ✨",
-                                fontSize = 13.sp,
-                                color = selectedColor.messageColor ?: Color.White
-                            )
+                    Text(
+                        text = "لون الخط:",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiveChatTextColor.entries.chunked(4).forEach { rowColors ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                rowColors.forEach { option ->
+                                    val isSelected = option == selectedColor
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.clickable { selectedColor = option }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(option.swatchColor)
+                                                .border(
+                                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                                    color = if (isSelected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f),
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = option.labelAr,
+                                                    tint = if (option.isDarkSwatch) Color.White else Color(0xFF0F172A),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = option.labelAr,
+                                            fontSize = 10.sp,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1277,7 +1468,7 @@ fun LiveChatSettingsDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(nameInput, selectedColor.key) },
+                onClick = { onSave(nameInput, selectedColor.key, selectedBubbleColor.key) },
                 modifier = Modifier.testTag("live_chat_settings_save_button")
             ) {
                 Text("حفظ")

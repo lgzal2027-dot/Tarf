@@ -138,10 +138,11 @@ class LiveChatOverlayUnitTest {
 
         vmPub.openSettingsDialog()
         assertTrue(vmPub.isSettingsDialogOpen.value)
-        vmPub.saveChatPreferences(displayName = "سارة المطيري", colorKey = "gold")
+        vmPub.saveChatPreferences(displayName = "سارة المطيري", colorKey = "gold", bubbleColorKey = "emerald")
         assertFalse(vmPub.isSettingsDialogOpen.value)
         assertEquals("سارة المطيري", vmPub.customDisplayName.value)
         assertEquals("gold", vmPub.selectedTextColorKey.value)
+        assertEquals("emerald", vmPub.selectedBubbleColorKey.value)
 
         assertTrue(
           vmPub.sendMessageNow(
@@ -157,6 +158,7 @@ class LiveChatOverlayUnitTest {
         assertNull(receivedAuthHeaders[postIdx])
         assertTrue(receivedBodies[postIdx].contains("\"text\":\"أهلاً بالجميع\""))
         assertTrue(receivedBodies[postIdx].contains("\"text_color\":\"gold\""))
+        assertTrue(receivedBodies[postIdx].contains("\"bubble_color\":\"emerald\""))
         assertNull(vmPub.errorMessage.value)
 
         // 2. Legacy JWT anon key: sends BOTH apikey and Authorization: Bearer <jwt>

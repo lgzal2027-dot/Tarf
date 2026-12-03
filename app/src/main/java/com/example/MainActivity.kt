@@ -189,6 +189,8 @@ fun TaarufMainScreen(
     liveChatViewModel?.customDisplayName?.collectAsState()?.value.orEmpty()
   val liveChatTextColorKey =
     liveChatViewModel?.selectedTextColorKey?.collectAsState()?.value ?: "default"
+  val liveChatBubbleColorKey =
+    liveChatViewModel?.selectedBubbleColorKey?.collectAsState()?.value ?: "default"
   val isLiveChatSettingsOpen =
     liveChatViewModel?.isSettingsDialogOpen?.collectAsState()?.value ?: false
   val context = LocalContext.current
@@ -583,14 +585,19 @@ fun TaarufMainScreen(
     onClearError = { liveChatViewModel?.clearError() },
   )
 
-  if (isLiveChatSettingsOpen && liveChatViewModel != null) {
-    LiveChatSettingsDialog(
-      initialName = liveChatCustomName.ifBlank { if (authUiState.currentUser != null) liveChatUserName else "" },
-      initialColorKey = liveChatTextColorKey,
-      isSignedInUser = authUiState.currentUser != null,
-      onSave = { name, colorKey -> liveChatViewModel.saveChatPreferences(name, colorKey) },
-      onDismiss = { liveChatViewModel.closeSettingsDialog() },
-    )
+  if (isLiveChatSettingsOpen) {
+    liveChatViewModel?.let { chatVm ->
+      LiveChatSettingsDialog(
+        initialName = liveChatCustomName.ifBlank { if (authUiState.currentUser != null) liveChatUserName else "" },
+        initialColorKey = liveChatTextColorKey,
+        initialBubbleColorKey = liveChatBubbleColorKey,
+        isSignedInUser = authUiState.currentUser != null,
+        onSave = { name, colorKey, bubbleColorKey ->
+          chatVm.saveChatPreferences(name, colorKey, bubbleColorKey)
+        },
+        onDismiss = { chatVm.closeSettingsDialog() },
+      )
+    }
   }
   }
 
