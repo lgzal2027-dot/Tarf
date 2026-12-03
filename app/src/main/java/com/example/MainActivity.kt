@@ -138,7 +138,8 @@ class MainActivity : ComponentActivity() {
             viewModel(factory = HeaderSettingsViewModel.factory(appContext))
           val adminControlViewModel: AdminControlViewModel =
             viewModel(factory = AdminControlViewModel.factory(appContext, supabaseRepository))
-          val liveChatViewModel: LiveChatViewModel = viewModel()
+          val liveChatViewModel: LiveChatViewModel =
+            viewModel(factory = LiveChatViewModel.factory())
           LaunchedEffect(supabaseRepository, adminControlViewModel) {
             supabaseRepository.extraAllowedPlatformsProvider = {
               adminControlViewModel.uiState.value.publishedCardPolicy.extraPlatforms
@@ -181,6 +182,8 @@ fun TaarufMainScreen(
     liveChatViewModel?.unreadCount?.collectAsState()?.value ?: 0
   val liveChatDraftText =
     liveChatViewModel?.draftText?.collectAsState()?.value ?: ""
+  val liveChatErrorMessage =
+    liveChatViewModel?.errorMessage?.collectAsState()?.value
   val context = LocalContext.current
   val uriHandler = LocalUriHandler.current
   val snackbarHostState = remember { SnackbarHostState() }
@@ -237,6 +240,7 @@ fun TaarufMainScreen(
 
   val triggerRefresh: () -> Unit = {
     adminControlViewModel?.loadPublishedDesign()
+    liveChatViewModel?.refreshMessages()
     viewModel.refreshFeed {
       scope.launch {
         snackbarHostState.showSnackbar("تم تحديث القائمة بنجاح")
@@ -559,18 +563,15 @@ fun TaarufMainScreen(
     currentUserId = liveChatUserId,
     onDraftChange = { liveChatViewModel?.updateDraft(it) },
     onSendMessage = { text ->
-      if (authViewModel != null && authUiState.currentUser == null) {
-        activeAuthPrompt = "يرجى تسجيل الدخول بحسابك للمشاركة في الدردشة المباشرة."
-        authViewModel.openAccountModal()
-      } else {
-        liveChatViewModel?.sendMessage(
-          text = text,
-          currentUserId = liveChatUserId,
-          currentUserName = liveChatUserName,
-        )
-      }
+      liveChatViewModel?.sendMessage(
+        text = text,
+        currentUserId = liveChatUserId,
+        currentUserName = liveChatUserName,
+      )
     },
     onMinimize = { liveChatViewModel?.minimizeChat() },
+    errorMessage = liveChatErrorMessage,
+    onClearError = { liveChatViewModel?.clearError() },
   )
   }
 

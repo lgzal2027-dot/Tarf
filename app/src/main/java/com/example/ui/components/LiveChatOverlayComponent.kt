@@ -42,16 +42,37 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.Query
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 data class LiveChatMessage(
     val id: String = "",
@@ -68,12 +89,31 @@ data class LiveChatMessage(
 }
 
 class LiveChatViewModel(
-    firestoreInstance: FirebaseFirestore? = runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+    private val supabaseUrl: String = BuildConfig.SUPABASE_URL,
+    private val supabaseAnonKey: String = BuildConfig.SUPABASE_ANON_KEY,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    autoStartSync: Boolean = true
 ) : ViewModel() {
 
-    private val firestore = firestoreInstance
-    private val messagesCollection = firestore?.collection("live_chat_messages")
-    private var listenerRegistration: ListenerRegistration? = null
+    private val httpClient: OkHttpClient =
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+
+    private val realtimeClient: OkHttpClient =
+        httpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+
+    private val normalizedBaseUrl: String
+        get() = supabaseUrl.trim().trim('"', '\'').trim().trimEnd('/')
+
+    private val normalizedAnonKey: String
+        get() = supabaseAnonKey.trim().trim('"', '\'').trim()
 
     private val _messages = MutableStateFlow<List<LiveChatMessage>>(emptyList())
     val messages: StateFlow<List<LiveChatMessage>> = _messages.asStateFlow()
@@ -87,46 +127,208 @@ class LiveChatViewModel(
     private val _draftText = MutableStateFlow("")
     val draftText: StateFlow<String> = _draftText.asStateFlow()
 
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
     private var initialLoadDone = false
+    private var activeWebSocket: WebSocket? = null
+    private var heartbeatJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var pollJob: Job? = null
+    private val refCounter = AtomicInteger(1)
+    @Volatile
+    private var isCleared = false
 
     init {
-        listenToLiveMessages()
+        if (autoStartSync && hasValidConfig()) {
+            refreshMessages()
+            connectRealtime()
+            startPollingLoop()
+        }
     }
 
-    private fun listenToLiveMessages() {
-        val collection = messagesCollection ?: return
-        listenerRegistration = collection
-            .orderBy("timestamp", Query.Direction.ASCENDING)
-            .limitToLast(60)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null) return@addSnapshotListener
+    private fun hasValidConfig(): Boolean =
+        normalizedBaseUrl.isNotBlank() &&
+            normalizedAnonKey.isNotBlank() &&
+            normalizedBaseUrl != "YOUR_SUPABASE_URL" &&
+            normalizedAnonKey != "YOUR_SUPABASE_ANON_KEY"
 
-                val list = snapshot.documents.mapNotNull { doc ->
-                    val text = doc.getString("text") ?: return@mapNotNull null
-                    val ts = doc.getLong("timestamp")
-                        ?: (doc.get("timestamp") as? Timestamp)?.toDate()?.time
-                        ?: System.currentTimeMillis()
+    private fun requireBaseHttpUrl(): HttpUrl? {
+        if (!hasValidConfig()) return null
+        val candidate = if ("://" in normalizedBaseUrl) normalizedBaseUrl else "https://$normalizedBaseUrl"
+        return candidate.toHttpUrlOrNull()
+    }
 
-                    LiveChatMessage(
-                        id = doc.id,
-                        senderId = doc.getString("senderId") ?: "",
-                        senderName = doc.getString("senderName") ?: "عضو",
-                        senderFlag = doc.getString("senderFlag") ?: "",
-                        text = text,
-                        timestamp = ts
-                    )
+    private fun anonBearerToken(): String? =
+        normalizedAnonKey.takeIf { it.count { ch -> ch == '.' } == 2 }
+
+    private fun Request.Builder.applySupabaseHeaders(prefer: String? = null): Request.Builder {
+        header("apikey", normalizedAnonKey)
+        anonBearerToken()?.let { token ->
+            header("Authorization", "Bearer $token")
+        }
+        header("Accept", "application/json")
+        if (!prefer.isNullOrBlank()) {
+            header("Prefer", prefer)
+        }
+        return this
+    }
+
+    fun refreshMessages() {
+        val baseUrl = requireBaseHttpUrl() ?: return
+        viewModelScope.launch {
+            fetchMessagesNow(baseUrl)
+        }
+    }
+
+    internal suspend fun fetchMessagesNow(baseUrl: HttpUrl? = requireBaseHttpUrl()): Boolean {
+        val urlBase = baseUrl ?: return false
+        val url =
+            urlBase.newBuilder()
+                .addPathSegments("rest/v1/live_chat_messages")
+                .addQueryParameter("select", "id,sender_id,sender_name,sender_flag,text,created_at")
+                .addQueryParameter("order", "created_at.desc")
+                .addQueryParameter("limit", "60")
+                .build()
+
+        val result =
+            withContext(ioDispatcher) {
+                runCatching {
+                    val request = Request.Builder().url(url).get().applySupabaseHeaders().build()
+                    httpClient.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            throw IOException(mapHttpError(response.code, body, isWrite = false))
+                        }
+                        parseMessagesArray(body)
+                    }
                 }
+            }
 
-                onMessagesUpdated(list)
+        return result.fold(
+            onSuccess = { fetched ->
+                _errorMessage.value = null
+                onMessagesUpdated(fetched)
+                true
+            },
+            onFailure = { err ->
+                if (!initialLoadDone || _isExpanded.value) {
+                    _errorMessage.value = err.message ?: "تعذر تحميل رسائل الدردشة المباشرة."
+                }
+                false
+            }
+        )
+    }
+
+    private fun startPollingLoop() {
+        pollJob?.cancel()
+        pollJob =
+            viewModelScope.launch {
+                while (isActive && !isCleared) {
+                    val intervalMs = if (_isExpanded.value) 5_000L else 12_000L
+                    delay(intervalMs)
+                    fetchMessagesNow()
+                }
             }
     }
 
+    private fun connectRealtime() {
+        if (isCleared) return
+        val baseUrl = requireBaseHttpUrl() ?: return
+        val wsScheme = if (baseUrl.isHttps) "wss" else "ws"
+        val portPart =
+            if ((baseUrl.isHttps && baseUrl.port == 443) || (!baseUrl.isHttps && baseUrl.port == 80)) {
+                ""
+            } else {
+                ":${baseUrl.port}"
+            }
+        val wsUrl =
+            "$wsScheme://${baseUrl.host}$portPart/realtime/v1/websocket?apikey=${normalizedAnonKey}&vsn=1.0.0"
+
+        activeWebSocket?.close(1000, "reconnect")
+        activeWebSocket = null
+        heartbeatJob?.cancel()
+
+        val request = Request.Builder().url(wsUrl).build()
+        activeWebSocket =
+            realtimeClient.newWebSocket(
+                request,
+                object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        val joinRef = refCounter.getAndIncrement().toString()
+                        val accessTokenField =
+                            anonBearerToken()?.let { ""","access_token":${jsonString(it)}""" }.orEmpty()
+                        val joinPayload =
+                            """{"topic":"realtime:public:live_chat_messages","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":""},"postgres_changes":[{"event":"INSERT","schema":"public","table":"live_chat_messages"}]}""" +
+                                accessTokenField +
+                                """},"ref":"$joinRef"}"""
+                        webSocket.send(joinPayload)
+
+                        heartbeatJob?.cancel()
+                        heartbeatJob =
+                            viewModelScope.launch {
+                                while (isActive && !isCleared) {
+                                    delay(25_000L)
+                                    val hbRef = refCounter.getAndIncrement().toString()
+                                    webSocket.send(
+                                        """{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"$hbRef"}"""
+                                    )
+                                }
+                            }
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val incoming = parseRealtimeInsertMessage(text) ?: return
+                        viewModelScope.launch {
+                            mergeIncomingMessage(incoming)
+                        }
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        scheduleRealtimeReconnect()
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (!isCleared) {
+                            scheduleRealtimeReconnect()
+                        }
+                    }
+                }
+            )
+    }
+
+    private fun scheduleRealtimeReconnect() {
+        if (isCleared) return
+        heartbeatJob?.cancel()
+        if (reconnectJob?.isActive == true) return
+        reconnectJob =
+            viewModelScope.launch {
+                delay(4_000L)
+                if (!isCleared) {
+                    connectRealtime()
+                }
+            }
+    }
+
+    internal fun mergeIncomingMessage(incoming: LiveChatMessage) {
+        val current = _messages.value
+        if (current.any { it.id == incoming.id }) return
+        val updated = (current + incoming).sortedBy { it.timestamp }.takeLast(60)
+        onMessagesUpdated(updated)
+    }
+
     internal fun onMessagesUpdated(list: List<LiveChatMessage>) {
-        val previousCount = _messages.value.size
+        val previousIds = _messages.value.mapTo(HashSet()) { it.id }
+        val newIncomingCount =
+            if (initialLoadDone) {
+                list.count { it.id !in previousIds }
+            } else {
+                0
+            }
         _messages.value = list
 
-        if (initialLoadDone && !_isExpanded.value && list.size > previousCount) {
-            _unreadCount.value += (list.size - previousCount)
+        if (initialLoadDone && !_isExpanded.value && newIncomingCount > 0) {
+            _unreadCount.value += newIncomingCount
         }
         initialLoadDone = true
     }
@@ -137,6 +339,7 @@ class LiveChatViewModel(
         if (!prefillMention.isNullOrBlank()) {
             _draftText.value = "@$prefillMention أهلاً بك 👋 "
         }
+        refreshMessages()
     }
 
     fun minimizeChat() {
@@ -145,6 +348,10 @@ class LiveChatViewModel(
 
     fun updateDraft(newText: String) {
         _draftText.value = newText
+    }
+
+    fun clearError() {
+        _errorMessage.value = null
     }
 
     fun sendMessage(
@@ -156,21 +363,213 @@ class LiveChatViewModel(
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return
 
-        val payload = hashMapOf(
-            "senderId" to currentUserId,
-            "senderName" to currentUserName.ifBlank { "عضو" },
-            "senderFlag" to currentUserFlag,
-            "text" to cleanText,
-            "timestamp" to System.currentTimeMillis()
-        )
+        val baseUrl = requireBaseHttpUrl()
+        if (baseUrl == null) {
+            _errorMessage.value = "إعدادات Supabase غير مكتملة (SUPABASE_URL / SUPABASE_ANON_KEY)."
+            return
+        }
 
+        val cleanSenderId = currentUserId.trim().ifBlank { "guest_user" }.take(128)
+        val cleanSenderName = currentUserName.trim().ifBlank { "عضو" }.take(60)
+        val cleanFlag = currentUserFlag.trim().take(16)
+
+        _errorMessage.value = null
         _draftText.value = ""
-        messagesCollection?.add(payload)
+
+        viewModelScope.launch {
+            sendMessageNow(
+                baseUrl = baseUrl,
+                cleanText = cleanText,
+                cleanSenderId = cleanSenderId,
+                cleanSenderName = cleanSenderName,
+                cleanFlag = cleanFlag
+            )
+        }
+    }
+
+    internal suspend fun sendMessageNow(
+        baseUrl: HttpUrl? = requireBaseHttpUrl(),
+        cleanText: String,
+        cleanSenderId: String,
+        cleanSenderName: String,
+        cleanFlag: String = ""
+    ): Boolean {
+        val urlBase = baseUrl ?: run {
+            _errorMessage.value = "إعدادات Supabase غير مكتملة (SUPABASE_URL / SUPABASE_ANON_KEY)."
+            return false
+        }
+        val url = urlBase.newBuilder().addPathSegments("rest/v1/live_chat_messages").build()
+        val payload =
+            "{" +
+                """"sender_id":${jsonString(cleanSenderId)},""" +
+                """"sender_name":${jsonString(cleanSenderName)},""" +
+                """"sender_flag":${jsonString(cleanFlag)},""" +
+                """"text":${jsonString(cleanText.take(500))}""" +
+                "}"
+
+        val result =
+            withContext(ioDispatcher) {
+                runCatching {
+                    val request =
+                        Request.Builder()
+                            .url(url)
+                            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                            .applySupabaseHeaders(prefer = "return=representation")
+                            .build()
+                    httpClient.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            throw IOException(mapHttpError(response.code, body, isWrite = true))
+                        }
+                        parseMessagesArray(body).lastOrNull()
+                    }
+                }
+            }
+
+        return result.fold(
+            onSuccess = { persisted ->
+                _errorMessage.value = null
+                if (persisted != null) {
+                    mergeIncomingMessage(persisted)
+                } else {
+                    fetchMessagesNow(urlBase)
+                }
+                true
+            },
+            onFailure = { err ->
+                if (_draftText.value.isBlank()) {
+                    _draftText.value = cleanText
+                }
+                _errorMessage.value = err.message ?: "تعذر إرسال الرسالة إلى خادم Supabase."
+                false
+            }
+        )
+    }
+
+    private fun mapHttpError(code: Int, rawBody: String, isWrite: Boolean): String {
+        return when {
+            code == 404 || rawBody.contains("PGRST205", ignoreCase = true) || rawBody.contains("does not exist", ignoreCase = true) ->
+                "جدول الدردشة live_chat_messages غير موجود في Supabase بعد. يرجى تطبيق الترحيل 20261205000000_live_chat_messages_realtime.sql."
+            code == 401 || code == 403 ->
+                if (isWrite) {
+                    "رفض خادم Supabase إرسال الرسالة (رمز $code). تأكد من تطبيق ترحيل live_chat_messages ومن صحة SUPABASE_ANON_KEY."
+                } else {
+                    "تعذر تحميل رسائل الدردشة من Supabase (رمز $code)."
+                }
+            else ->
+                if (isWrite) {
+                    "تعذر إرسال الرسالة إلى Supabase (رمز $code)."
+                } else {
+                    "تعذر مزامنة الدردشة مع Supabase (رمز $code)."
+                }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
-        listenerRegistration?.remove()
+        isCleared = true
+        heartbeatJob?.cancel()
+        reconnectJob?.cancel()
+        pollJob?.cancel()
+        activeWebSocket?.close(1000, "cleared")
+        activeWebSocket = null
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun factory(): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    LiveChatViewModel() as T
+            }
+
+        private fun jsonString(value: String): String {
+            val sb = StringBuilder(value.length + 2)
+            sb.append('"')
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> sb.append("\\\\")
+                    '"' -> sb.append("\\\"")
+                    '\n' -> sb.append("\\n")
+                    '\r' -> sb.append("\\r")
+                    '\t' -> sb.append("\\t")
+                    else -> sb.append(ch)
+                }
+            }
+            sb.append('"')
+            return sb.toString()
+        }
+
+        internal fun parseMessagesArray(rawJson: String): List<LiveChatMessage> =
+            runCatching {
+                val trimmed = rawJson.trim()
+                if (trimmed.isEmpty() || !trimmed.startsWith("[")) return@runCatching emptyList()
+                val arr = JSONArray(trimmed)
+                val items = ArrayList<LiveChatMessage>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    parseMessageObject(obj)?.let { items.add(it) }
+                }
+                items.sortedBy { it.timestamp }
+            }.getOrDefault(emptyList())
+
+        internal fun parseRealtimeInsertMessage(rawFrame: String): LiveChatMessage? =
+            runCatching {
+                val root = JSONObject(rawFrame)
+                val event = root.optString("event", "")
+                if (event != "postgres_changes") return@runCatching null
+                val payload = root.optJSONObject("payload") ?: return@runCatching null
+                val data = payload.optJSONObject("data") ?: payload
+                val record = data.optJSONObject("record") ?: return@runCatching null
+                parseMessageObject(record)
+            }.getOrNull()
+
+        private fun parseMessageObject(obj: JSONObject): LiveChatMessage? {
+            val id = obj.optString("id", "").trim()
+            val text = obj.optString("text", "").trim()
+            if (id.isEmpty() || text.isEmpty()) return null
+            val senderId = obj.optString("sender_id", "").trim()
+            val senderName = obj.optString("sender_name", "عضو").trim().ifBlank { "عضو" }
+            val senderFlag = obj.optString("sender_flag", "").trim()
+            val createdAtIso = obj.optString("created_at", "").trim()
+            val ts = parseIsoTimestampMs(createdAtIso) ?: System.currentTimeMillis()
+            return LiveChatMessage(
+                id = id,
+                senderId = senderId,
+                senderName = senderName,
+                senderFlag = senderFlag,
+                text = text,
+                timestamp = ts
+            )
+        }
+
+        private fun parseIsoTimestampMs(iso: String): Long? {
+            if (iso.isBlank()) return null
+            val normalized =
+                iso
+                    .replace(Regex("\\.(\\d{3})\\d+"), ".$1")
+                    .replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
+                    .replace("Z", "+0000")
+            val patterns =
+                listOf(
+                    "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+                    "yyyy-MM-dd'T'HH:mm:ssZ",
+                    "yyyy-MM-dd HH:mm:ss.SSSZ",
+                    "yyyy-MM-dd HH:mm:ssZ"
+                )
+            for (pattern in patterns) {
+                val parsed =
+                    runCatching {
+                        SimpleDateFormat(pattern, Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }.parse(normalized)?.time
+                    }.getOrNull()
+                if (parsed != null) return parsed
+            }
+            return null
+        }
     }
 }
 
@@ -376,7 +775,9 @@ fun FullScreenLiveChatOverlay(
     currentUserId: String,
     onDraftChange: (String) -> Unit,
     onSendMessage: (String) -> Unit,
-    onMinimize: () -> Unit
+    onMinimize: () -> Unit,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {}
 ) {
     val listState = rememberLazyListState()
     val quickReplies = listOf("السلام عليكم 👋", "منورين جميعاً ✨", "مساء الخير 🌹", "أهلاً بالجميع ☕")
@@ -449,6 +850,32 @@ fun FullScreenLiveChatOverlay(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+                }
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF991B1B))
+                            .clickable { onClearError() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "إغلاق",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 8.dp)
+                        )
                     }
                 }
 

@@ -188,9 +188,21 @@ class SupabaseAdsRepository(
 
   private val client: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(15, TimeUnit.SECONDS)
-      .writeTimeout(15, TimeUnit.SECONDS)
+      .connectTimeout(25, TimeUnit.SECONDS)
+      .readTimeout(25, TimeUnit.SECONDS)
+      .writeTimeout(25, TimeUnit.SECONDS)
+      .retryOnConnectionFailure(true)
+      .build()
+
+  // Dedicated client with generous timeouts for binary image uploads to Supabase Storage
+  // over slower mobile networks.
+  private val uploadClient: OkHttpClient =
+    client.newBuilder()
+      .connectTimeout(30, TimeUnit.SECONDS)
+      .writeTimeout(60, TimeUnit.SECONDS)
+      .readTimeout(60, TimeUnit.SECONDS)
+      .callTimeout(90, TimeUnit.SECONDS)
+      .retryOnConnectionFailure(true)
       .build()
 
   private val signedUrlCache = ConcurrentHashMap<String, CachedSignedUrl>()
@@ -280,9 +292,12 @@ class SupabaseAdsRepository(
     return this
   }
 
-  private fun executeRequest(request: Request): String {
+  private fun executeRequest(
+    request: Request,
+    httpClient: OkHttpClient = client,
+  ): String {
     try {
-      client.newCall(request).execute().use { response ->
+      httpClient.newCall(request).execute().use { response ->
         val bodyStr = response.body?.string().orEmpty()
         if (!response.isSuccessful) {
           throw SupabaseHttpException(response.code, mapHttpError(response.code, bodyStr))
@@ -1498,15 +1513,35 @@ class SupabaseAdsRepository(
         .addPathSegment(fileName)
         .build()
 
-    val request =
+    val baseRequest =
       Request.Builder()
         .url(url)
         .post(compressedBytes.toRequestBody(JPEG_MEDIA_TYPE))
         .applySupabaseHeaders(bearerToken)
         .header("x-upsert", "false")
+        .header("cache-control", "3600")
         .build()
 
-    executeRequest(request)
+    try {
+      executeRequest(baseRequest, uploadClient)
+    } catch (e: IOException) {
+      val isTimeout =
+        e.cause is java.net.SocketTimeoutException ||
+          e is java.net.SocketTimeoutException ||
+          e.message?.contains("انتهت مهلة الاتصال") == true
+      if (!isTimeout) throw e
+      // Retry once over a fresh connection in case a stale pooled socket stalled on mobile data
+      try {
+        Thread.sleep(800L)
+      } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+      }
+      val retryRequest =
+        baseRequest.newBuilder()
+          .header("Connection", "close")
+          .build()
+      executeRequest(retryRequest, uploadClient)
+    }
     return objectPath
   }
 

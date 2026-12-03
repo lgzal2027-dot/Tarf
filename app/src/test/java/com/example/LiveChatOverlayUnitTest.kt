@@ -2,22 +2,32 @@ package com.example
 
 import com.example.ui.components.LiveChatMessage
 import com.example.ui.components.LiveChatViewModel
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetSocketAddress
 
 class LiveChatOverlayUnitTest {
 
   @Test
   fun `live chat viewmodel tracks unread count while minimized and resets on expand with optional mention`() {
-    val vm = LiveChatViewModel(firestoreInstance = null)
+    val vm =
+      LiveChatViewModel(
+        supabaseUrl = "",
+        supabaseAnonKey = "",
+        autoStartSync = false,
+      )
 
     assertFalse(vm.isExpanded.value)
     assertEquals(0, vm.unreadCount.value)
     assertEquals("", vm.draftText.value)
 
-    // Initial snapshot load does not increment unread count
+    // Initial load does not increment unread count
     vm.onMessagesUpdated(
       listOf(
         LiveChatMessage(id = "m1", senderId = "u1", senderName = "أحمد", text = "السلام عليكم"),
@@ -44,10 +54,17 @@ class LiveChatOverlayUnitTest {
     assertTrue(vm.draftText.value.startsWith("@سارة"))
 
     // New messages arriving while expanded do NOT increment unread count
-    vm.onMessagesUpdated(
-      vm.messages.value + LiveChatMessage(id = "m4", senderId = "u4", senderName = "نورة", text = "أهلاً"),
+    vm.mergeIncomingMessage(
+      LiveChatMessage(id = "m4", senderId = "u4", senderName = "نورة", text = "أهلاً"),
     )
+    assertEquals(4, vm.messages.value.size)
     assertEquals(0, vm.unreadCount.value)
+
+    // Duplicate message id is deduplicated cleanly
+    vm.mergeIncomingMessage(
+      LiveChatMessage(id = "m4", senderId = "u4", senderName = "نورة", text = "أهلاً"),
+    )
+    assertEquals(4, vm.messages.value.size)
 
     // Minimizing collapses overlay
     vm.minimizeChat()
@@ -57,5 +74,97 @@ class LiveChatOverlayUnitTest {
     vm.updateDraft("مساء الخير")
     assertEquals("مساء الخير", vm.draftText.value)
     assertTrue(vm.messages.value.first().formattedTime().isNotBlank())
+
+    // Missing config surfaces clear error instead of silent failure
+    vm.sendMessage("رسالة اختبار", currentUserId = "u1", currentUserName = "أحمد")
+    assertTrue(!vm.errorMessage.value.isNullOrBlank())
+    vm.clearError()
+    assertNull(vm.errorMessage.value)
   }
+
+  @Test
+  fun `live chat syncs messages with Supabase REST for both sb_publishable and legacy JWT keys`() =
+    runTest {
+      val receivedMethods = mutableListOf<String>()
+      val receivedPaths = mutableListOf<String>()
+      val receivedApiKeys = mutableListOf<String?>()
+      val receivedAuthHeaders = mutableListOf<String?>()
+      val receivedBodies = mutableListOf<String>()
+
+      val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+      server.createContext("/") { exchange ->
+        val method = exchange.requestMethod
+        val path = exchange.requestURI.path
+        receivedMethods += method
+        receivedPaths += path
+        receivedApiKeys += exchange.requestHeaders.getFirst("apikey")
+        receivedAuthHeaders += exchange.requestHeaders.getFirst("Authorization")
+        receivedBodies += exchange.requestBody.bufferedReader(Charsets.UTF_8).readText()
+
+        val (status, respBody) =
+          when {
+            method == "GET" && path == "/rest/v1/live_chat_messages" ->
+              200 to """[{"id":"id_1","sender_id":"u1","sender_name":"أحمد","sender_flag":"🇸🇦","text":"مرحبا","created_at":"2026-12-03T10:00:00Z"}]"""
+            method == "POST" && path == "/rest/v1/live_chat_messages" ->
+              201 to """[{"id":"id_2","sender_id":"u2","sender_name":"سارة","sender_flag":"","text":"أهلاً بالجميع","created_at":"2026-12-03T10:01:00Z"}]"""
+            else ->
+              404 to """{"message":"Not found"}"""
+          }
+
+        val bytes = respBody.toByteArray(Charsets.UTF_8)
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+      }
+      server.start()
+
+      try {
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+
+        // 1. Modern sb_publishable_... key: sends apikey ONLY (no non-JWT Authorization header)
+        val pubKey = "sb_publishable_live_chat_test_key"
+        val vmPub =
+          LiveChatViewModel(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = pubKey,
+            ioDispatcher = Dispatchers.IO,
+            autoStartSync = false,
+          )
+        assertTrue(vmPub.fetchMessagesNow())
+        assertEquals("GET", receivedMethods.last())
+        assertEquals("/rest/v1/live_chat_messages", receivedPaths.last())
+        assertEquals(pubKey, receivedApiKeys.last())
+        assertNull(receivedAuthHeaders.last())
+
+        assertTrue(
+          vmPub.sendMessageNow(
+            cleanText = "أهلاً بالجميع",
+            cleanSenderId = "u2",
+            cleanSenderName = "سارة",
+          ),
+        )
+        val postIdx = receivedMethods.indexOf("POST")
+        assertTrue(postIdx >= 0)
+        assertEquals("/rest/v1/live_chat_messages", receivedPaths[postIdx])
+        assertEquals(pubKey, receivedApiKeys[postIdx])
+        assertNull(receivedAuthHeaders[postIdx])
+        assertTrue(receivedBodies[postIdx].contains("\"text\":\"أهلاً بالجميع\""))
+        assertNull(vmPub.errorMessage.value)
+
+        // 2. Legacy JWT anon key: sends BOTH apikey and Authorization: Bearer <jwt>
+        val jwtKey = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig123"
+        val vmJwt =
+          LiveChatViewModel(
+            supabaseUrl = baseUrl,
+            supabaseAnonKey = jwtKey,
+            ioDispatcher = Dispatchers.IO,
+            autoStartSync = false,
+          )
+        assertTrue(vmJwt.fetchMessagesNow())
+        assertEquals(jwtKey, receivedApiKeys.last())
+        assertEquals("Bearer $jwtKey", receivedAuthHeaders.last())
+      } finally {
+        server.stop(0)
+      }
+    }
 }

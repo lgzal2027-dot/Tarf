@@ -17,8 +17,9 @@ import kotlin.math.roundToInt
  */
 internal object PhotoUploadCompressor {
   private const val MAX_DIMENSION_PX = 960
+  private const val TARGET_UPLOAD_BYTES = 400 * 1024
   private const val MAX_FILE_BYTES = 5 * 1024 * 1024
-  private const val INITIAL_JPEG_QUALITY = 82
+  private const val INITIAL_JPEG_QUALITY = 80
   private val ALLOWED_MIME_TYPES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
 
   fun compressAndValidate(context: Context, uriString: String): Result<ByteArray> =
@@ -105,8 +106,11 @@ internal object PhotoUploadCompressor {
             error("تعذر ضغط الصورة قبل الرفع.")
           }
           bytes = output.toByteArray()
-          quality -= 12
-        } while (bytes.size > MAX_FILE_BYTES && quality >= 34)
+          quality -= 10
+        } while (
+          (bytes.size > TARGET_UPLOAD_BYTES && quality >= 62) ||
+          (bytes.size > MAX_FILE_BYTES && quality >= 34)
+        )
 
         if (bytes.isEmpty() || bytes.size > MAX_FILE_BYTES) {
           error("حجم الصورة يتجاوز الحد الأقصى المسموح به (5 ميجابايت).")
