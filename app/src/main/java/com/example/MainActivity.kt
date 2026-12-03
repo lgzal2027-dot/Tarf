@@ -609,6 +609,9 @@ fun TaarufMainScreen(
       onResetAdminBg = { liveChatViewModel.resetAdminBackground() },
       onSave = { name, colorKey, bubbleColorKey ->
         liveChatViewModel.saveChatPreferences(name, colorKey, bubbleColorKey)
+        if (authUiState.currentUser != null && name.trim().length >= 2) {
+          viewModel.syncOwnedCardDisplayName(name)
+        }
       },
       onDismiss = {
         liveChatViewModel.clearBackgroundError()

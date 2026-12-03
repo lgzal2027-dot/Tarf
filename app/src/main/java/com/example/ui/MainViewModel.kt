@@ -45,6 +45,7 @@ data class ChatThreadSummary(
   val adId: String,
   val partnerUid: String,
   val partnerName: String,
+  val partnerPhotoUrl: String? = null,
   val totalMessagesCount: Int = 0,
   val unreadCount: Int = 0,
   val lastMessageText: String = "",
@@ -418,6 +419,39 @@ class MainViewModel(
     _uiState.update { it.copy(selectedAdForConnect = null) }
   }
 
+  fun syncOwnedCardDisplayName(newName: String) {
+    val uid = _uiState.value.currentUserUid?.trim().orEmpty()
+    val cleanName = newName.trim().take(60)
+    if (uid.isEmpty() || cleanName.length < 2) return
+
+    currentUserDisplayName = cleanName
+    _uiState.update { state ->
+      val updatedAds =
+        state.ads.map { ad ->
+          if (ad.ownerUid == uid) ad.copy(name = cleanName) else ad
+        }
+      val updatedSelectedChat =
+        state.selectedChatAd?.let { openAd ->
+          if (openAd.ownerUid == uid) openAd.copy(name = cleanName) else openAd
+        }
+      val updatedSelectedConnect =
+        state.selectedAdForConnect?.let { openAd ->
+          if (openAd.ownerUid == uid) openAd.copy(name = cleanName) else openAd
+        }
+      state.copy(
+        ads = updatedAds,
+        selectedChatAd = updatedSelectedChat,
+        selectedAdForConnect = updatedSelectedConnect,
+      )
+    }
+
+    viewModelScope.launch {
+      withContext(ioDispatcher) {
+        repository.updateOwnedAdsName(ownerUid = uid, newName = cleanName)
+      }
+    }
+  }
+
   fun openChatModal(ad: AdvertiserAd) {
     val uid = _uiState.value.currentUserUid
     if (uid.isNullOrBlank()) {
@@ -472,7 +506,7 @@ class MainViewModel(
           .onSuccess { summaries ->
             applyChatSummaries(summaries)
             if (_uiState.value.selectedChatAd?.id != ad.id) return@onSuccess
-            val latestThreads = summaries.threadsByAdId[ad.id].orEmpty()
+            val latestThreads = _uiState.value.chatThreadsByAdId[ad.id].orEmpty()
             val currentPartner = _uiState.value.selectedChatPartnerUid
             val resolvedPartner =
               if (currentPartner != null && latestThreads.any { it.partnerUid == currentPartner }) {
@@ -515,20 +549,53 @@ class MainViewModel(
       return
     }
 
+    // If the signed-in user owns their own card, redirect to their own card's chat workspace
+    // with the clicked member immediately appearing in the top bubble (name + photo).
+    val myOwnAd = _uiState.value.ads.firstOrNull { it.ownerUid == uid }
+    val targetWorkspaceAd = myOwnAd ?: ad
     val partnerUid = ad.ownerUid
-    val cachedMessages = _uiState.value.chatMessagesByThreadKey[threadKey(ad.id, partnerUid)].orEmpty()
+    val cachedMessages =
+      _uiState.value.chatMessagesByThreadKey[threadKey(targetWorkspaceAd.id, partnerUid)].orEmpty()
+
     _uiState.update { state ->
+      val updatedThreadsMap =
+        if (myOwnAd != null) {
+          val currentThreads = state.chatThreadsByAdId[myOwnAd.id].orEmpty()
+          val existingForPartner = currentThreads.firstOrNull { it.partnerUid == partnerUid }
+          val partnerBubble =
+            existingForPartner?.copy(
+              partnerName = ad.name.ifBlank { existingForPartner.partnerName },
+              partnerPhotoUrl = ad.customPhotoUri ?: existingForPartner.partnerPhotoUrl,
+              unreadCount = 0,
+            )
+              ?: ChatThreadSummary(
+                adId = myOwnAd.id,
+                partnerUid = partnerUid,
+                partnerName = ad.name.ifBlank { "عضو" },
+                partnerPhotoUrl = ad.customPhotoUri,
+                isBlockedByMe = partnerUid in state.blockedUserUids,
+                isBlockedByPartner = partnerUid in state.blockedByOtherUids,
+              )
+          val mergedForOwnAd =
+            listOf(partnerBubble) + currentThreads.filterNot { it.partnerUid == partnerUid }
+          state.chatThreadsByAdId + (myOwnAd.id to mergedForOwnAd)
+        } else {
+          state.chatThreadsByAdId
+        }
+
       state.copy(
-        selectedChatAd = ad,
+        selectedChatAd = targetWorkspaceAd,
         selectedChatPartnerUid = partnerUid,
         selectedAdForConnect = null,
-        chatMessagesByAdId = state.chatMessagesByAdId + (ad.id to cachedMessages),
+        chatThreadsByAdId = updatedThreadsMap,
+        unreadSendersCountByAdId = computeUnreadSendersCount(updatedThreadsMap),
+        chatMessagesByAdId = state.chatMessagesByAdId + (targetWorkspaceAd.id to cachedMessages),
         isLoadingChat = cachedMessages.isEmpty(),
         chatErrorMessage = null,
       )
     }
-    startChatPolling(ad = ad, currentUid = uid, partnerUid = partnerUid)
-    markThreadAsRead(adId = ad.id, currentUid = uid, partnerUid = partnerUid)
+    startChatPolling(ad = targetWorkspaceAd, currentUid = uid, partnerUid = partnerUid)
+    markThreadAsRead(adId = targetWorkspaceAd.id, currentUid = uid, partnerUid = partnerUid)
     refreshChatSummaries(uid)
   }
 
@@ -722,19 +789,92 @@ class MainViewModel(
     _uiState.update { state ->
       val activeAdId = state.selectedChatAd?.id
       val activePartnerUid = state.selectedChatPartnerUid
-      val normalizedThreads =
-        summaries.threadsByAdId.mapValues { (adId, list) ->
-          list.map { thread ->
-            if (adId == activeAdId && thread.partnerUid == activePartnerUid) {
-              thread.copy(unreadCount = 0)
+      val currentUid = state.currentUserUid
+      val adsByOwnerUid = state.ads.associateBy { it.ownerUid }
+      val myOwnAd = if (!currentUid.isNullOrBlank()) adsByOwnerUid[currentUid] else null
+
+      fun enrichThread(thread: ChatThreadSummary, targetAdId: String): ChatThreadSummary {
+        val partnerAd = adsByOwnerUid[thread.partnerUid]
+        val resolvedName =
+          partnerAd?.name?.takeIf { it.isNotBlank() }
+            ?: thread.partnerName.ifBlank { "عضو" }
+        val resolvedPhoto = partnerAd?.customPhotoUri ?: thread.partnerPhotoUrl
+        return thread.copy(
+          adId = targetAdId,
+          partnerName = resolvedName,
+          partnerPhotoUrl = resolvedPhoto,
+          unreadCount =
+            if (targetAdId == activeAdId && thread.partnerUid == activePartnerUid) {
+              0
             } else {
-              thread
-            }
+              thread.unreadCount
+            },
+        )
+      }
+
+      val baseThreads =
+        summaries.threadsByAdId.mapValues { (adId, list) ->
+          list.map { thread -> enrichThread(thread, adId) }
+        }.toMutableMap()
+
+      if (myOwnAd != null) {
+        val mergedByPartner = LinkedHashMap<String, ChatThreadSummary>()
+        summaries.threadsByAdId.values.flatten().forEach { raw ->
+          if (raw.partnerUid == currentUid) return@forEach
+          val enriched = enrichThread(raw, myOwnAd.id)
+          val prev = mergedByPartner[enriched.partnerUid]
+          if (prev == null) {
+            mergedByPartner[enriched.partnerUid] = enriched
+          } else {
+            val useNewAsLatest = enriched.lastMessageTimestamp >= prev.lastMessageTimestamp
+            mergedByPartner[enriched.partnerUid] =
+              prev.copy(
+                partnerName = enriched.partnerName,
+                partnerPhotoUrl = enriched.partnerPhotoUrl ?: prev.partnerPhotoUrl,
+                totalMessagesCount = prev.totalMessagesCount + enriched.totalMessagesCount,
+                unreadCount =
+                  if (myOwnAd.id == activeAdId && enriched.partnerUid == activePartnerUid) {
+                    0
+                  } else {
+                    prev.unreadCount + enriched.unreadCount
+                  },
+                lastMessageText = if (useNewAsLatest) enriched.lastMessageText else prev.lastMessageText,
+                lastMessageTimestamp =
+                  if (useNewAsLatest) enriched.lastMessageTimestamp else prev.lastMessageTimestamp,
+                isBlockedByMe = prev.isBlockedByMe || enriched.isBlockedByMe,
+                isBlockedByPartner = prev.isBlockedByPartner || enriched.isBlockedByPartner,
+              )
           }
         }
+
+        // Preserve active selected partner bubble even before the first message is sent
+        if (activeAdId == myOwnAd.id && !activePartnerUid.isNullOrBlank() && activePartnerUid !in mergedByPartner) {
+          val existingLocal =
+            state.chatThreadsByAdId[myOwnAd.id]?.firstOrNull { it.partnerUid == activePartnerUid }
+          val partnerAd = adsByOwnerUid[activePartnerUid]
+          val preserved =
+            ChatThreadSummary(
+              adId = myOwnAd.id,
+              partnerUid = activePartnerUid,
+              partnerName = partnerAd?.name ?: existingLocal?.partnerName ?: "عضو",
+              partnerPhotoUrl = partnerAd?.customPhotoUri ?: existingLocal?.partnerPhotoUrl,
+              isBlockedByMe = activePartnerUid in summaries.blockedByMeUids,
+              isBlockedByPartner = activePartnerUid in summaries.blockedByOtherUids,
+            )
+          val ordered = listOf(preserved) + mergedByPartner.values.sortedByDescending { it.lastMessageTimestamp }
+          baseThreads[myOwnAd.id] = ordered
+        } else {
+          baseThreads[myOwnAd.id] =
+            mergedByPartner.values.sortedWith(
+              compareByDescending<ChatThreadSummary> { it.unreadCount > 0 && !it.isBlockedByMe }
+                .thenByDescending { it.lastMessageTimestamp },
+            )
+        }
+      }
+
       state.copy(
-        chatThreadsByAdId = normalizedThreads,
-        unreadSendersCountByAdId = computeUnreadSendersCount(normalizedThreads),
+        chatThreadsByAdId = baseThreads,
+        unreadSendersCountByAdId = computeUnreadSendersCount(baseThreads),
         blockedUserUids = summaries.blockedByMeUids,
         blockedByOtherUids = summaries.blockedByOtherUids,
       )

@@ -486,20 +486,27 @@ class MainViewModelTest {
     assertEquals("لا يمكنك مراسلة نفسك.", vm.uiState.value.chatErrorMessage)
     vm.closeChatModal()
 
-    // Chat with another advertiser starts empty (NO fake welcome message)
+    // Clicking chat on another advertiser when user owns a card redirects to user's own card workspace
+    // with the selected member appearing in the top bubble (name + photo)
     val otherAd = sampleRemoteAds.first { it.ownerUid == "uid_ahmed" }
     vm.openChatModal(otherAd)
-    assertEquals(otherAd, vm.uiState.value.selectedChatAd)
+    assertEquals(ownAd, vm.uiState.value.selectedChatAd)
     assertEquals("uid_ahmed", vm.uiState.value.selectedChatPartnerUid)
-    assertTrue(vm.uiState.value.chatMessagesByAdId[otherAd.id].orEmpty().isEmpty())
+    val topBubbles = vm.uiState.value.chatThreadsByAdId[ownAd.id].orEmpty()
+    assertTrue(topBubbles.any { it.partnerUid == "uid_ahmed" && it.partnerName == otherAd.name && it.partnerPhotoUrl == otherAd.customPhotoUri })
+    assertTrue(vm.uiState.value.chatMessagesByAdId[ownAd.id].orEmpty().isEmpty())
 
     // Sending a message writes to repository and updates UI state
-    vm.sendChatMessage(otherAd.id, "أهلاً أحمد!")
-    val msgs = vm.uiState.value.chatMessagesByAdId[otherAd.id].orEmpty()
+    vm.sendChatMessage(ownAd.id, "أهلاً أحمد!")
+    val msgs = vm.uiState.value.chatMessagesByAdId[ownAd.id].orEmpty()
     assertEquals(1, msgs.size)
     assertEquals("أهلاً أحمد!", msgs.first().text)
     assertTrue(msgs.first().isFromUser)
     assertFalse(vm.uiState.value.isSendingMessage)
+
+    // Changing name in live chat syncs to owned advertiser card immediately
+    vm.syncOwnedCardDisplayName("سارة المطيري")
+    assertEquals("سارة المطيري", vm.uiState.value.ads.first { it.id == ownAd.id }.name)
 
     // Closing modal stops polling cleanly
     vm.closeChatModal()

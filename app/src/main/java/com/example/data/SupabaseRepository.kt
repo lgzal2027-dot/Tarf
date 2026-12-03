@@ -69,6 +69,11 @@ interface AdsCloudRepository {
     photoPath: String?,
   ): Result<Unit>
 
+  suspend fun updateOwnedAdsName(
+    ownerUid: String,
+    newName: String,
+  ): Result<Unit> = Result.success(Unit)
+
   suspend fun fetchFavoriteIds(uid: String): Result<Set<String>>
 
   suspend fun addFavorite(uid: String, adId: String): Result<Unit>
@@ -1058,6 +1063,38 @@ class SupabaseAdsRepository(
       }
     }
 
+  override suspend fun updateOwnedAdsName(
+    ownerUid: String,
+    newName: String,
+  ): Result<Unit> =
+    withContext(ioDispatcher) {
+      runSuspendCatching {
+        validateUid(ownerUid)
+        val cleanName = newName.trim().take(60)
+        require(cleanName.length >= 2) { "الاسم يجب أن يتكون من حرفين على الأقل." }
+
+        val baseUrl = requireBaseHttpUrl()
+        val url =
+          baseUrl
+            .newBuilder()
+            .addPathSegments("rest/v1/ads")
+            .addQueryParameter("owner_uid", "eq.$ownerUid")
+            .build()
+
+        val payloadStr = JSONObject().apply { put("name", cleanName) }.toString()
+        executeAuthenticatedRequest { token ->
+          val request =
+            Request.Builder()
+              .url(url)
+              .patch(payloadStr.toRequestBody(JSON_MEDIA_TYPE))
+              .applySupabaseHeaders(token, prefer = "return=minimal")
+              .build()
+          executeRequest(request)
+        }
+        Unit
+      }
+    }
+
   override suspend fun fetchChatMessages(
     adId: String,
     currentUid: String,
@@ -1070,7 +1107,7 @@ class SupabaseAdsRepository(
         if (currentUid == otherUid) {
           throw IllegalArgumentException("لا يمكنك مراسلة نفسك.")
         }
-        val cleanAdId = validateRecordId(adId)
+        validateRecordId(adId)
 
         val baseUrl = requireBaseHttpUrl()
         val orFilter =
@@ -1080,7 +1117,6 @@ class SupabaseAdsRepository(
           baseUrl
             .newBuilder()
             .addPathSegments("rest/v1/chat_messages")
-            .addQueryParameter("ad_id", "eq.$cleanAdId")
             .addQueryParameter("or", orFilter)
             .addQueryParameter("order", "created_at.asc")
             .build()
@@ -1293,14 +1329,13 @@ class SupabaseAdsRepository(
         validateUid(currentUid)
         validateUid(partnerUid)
         if (currentUid == partnerUid) return@runSuspendCatching Unit
-        val cleanAdId = validateRecordId(adId)
+        validateRecordId(adId)
 
         val baseUrl = requireBaseHttpUrl()
         val url =
           baseUrl
             .newBuilder()
             .addPathSegments("rest/v1/chat_messages")
-            .addQueryParameter("ad_id", "eq.$cleanAdId")
             .addQueryParameter("sender_uid", "eq.$partnerUid")
             .addQueryParameter("recipient_uid", "eq.$currentUid")
             .addQueryParameter("is_read", "eq.false")
@@ -1338,7 +1373,7 @@ class SupabaseAdsRepository(
         if (currentUid == partnerUid) {
           throw IllegalArgumentException("معرّف الطرف الآخر غير صالح.")
         }
-        val cleanAdId = validateRecordId(adId)
+        validateRecordId(adId)
         val baseUrl = requireBaseHttpUrl()
         val orFilter =
           "(and(sender_uid.eq.$currentUid,recipient_uid.eq.$partnerUid),and(sender_uid.eq.$partnerUid,recipient_uid.eq.$currentUid))"
@@ -1347,7 +1382,6 @@ class SupabaseAdsRepository(
           baseUrl
             .newBuilder()
             .addPathSegments("rest/v1/chat_messages")
-            .addQueryParameter("ad_id", "eq.$cleanAdId")
             .addQueryParameter("or", orFilter)
             .build()
 

@@ -715,7 +715,14 @@ private fun ChatMemberBubbleItem(
             ),
         contentAlignment = Alignment.Center,
       ) {
-        if (!initial.isNullOrBlank()) {
+        if (!thread.partnerPhotoUrl.isNullOrBlank()) {
+          AsyncImage(
+            model = thread.partnerPhotoUrl,
+            contentDescription = thread.partnerName,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(48.dp),
+          )
+        } else if (!initial.isNullOrBlank()) {
           Text(
             text = initial,
             style =
