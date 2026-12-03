@@ -1529,7 +1529,7 @@ class CardSecurityAndSocialWhitelistTest {
 
       // 16, 17, 18. ViewModel end-to-end: create -> delete & re-add -> edit & replace -> block duplicate on edit
       val repo = InMemoryAdminAdsRepository(emptyList(), callerIsAdmin = false)
-      val vm = MainViewModel(repository = repo, ioDispatcher = testDispatcher, chatSummaryPollIntervalMs = 0L)
+      val vm = MainViewModel(repository = repo, ioDispatcher = testDispatcher)
       vm.onUserSessionChanged(regularSession.uid, isAdmin = false)
       advanceUntilIdle()
 
@@ -1756,7 +1756,7 @@ class CardSecurityAndSocialWhitelistTest {
           ) = Result.failure<ChatMessageItem>(UnsupportedOperationException())
         }
 
-      val vm = MainViewModel(repository = slowRepo, ioDispatcher = testDispatcher, chatSummaryPollIntervalMs = 0L)
+      val vm = MainViewModel(repository = slowRepo, ioDispatcher = testDispatcher)
       vm.onUserSessionChanged(regularSession.uid, isAdmin = false)
       advanceUntilIdle()
 
@@ -1810,7 +1810,7 @@ class CardSecurityAndSocialWhitelistTest {
       assertEquals(1, publishedPolicy.extraPlatforms.size)
 
       // Regular user tries to spoof SUNSET + CUT_CORNER -> MainViewModel enforces GOLD + NEON_BOLD
-      val mainVm = MainViewModel(repository = adsRepo, ioDispatcher = testDispatcher, chatSummaryPollIntervalMs = 0L)
+      val mainVm = MainViewModel(repository = adsRepo, ioDispatcher = testDispatcher)
       mainVm.updateCardPolicy(publishedPolicy)
       mainVm.onUserSessionChanged(regularSession.uid, isAdmin = false)
       advanceUntilIdle()

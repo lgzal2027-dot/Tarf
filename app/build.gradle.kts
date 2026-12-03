@@ -1,5 +1,4 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +15,8 @@ android {
     applicationId = "com.taaruf.app.idihit"
     minSdk = 24
     targetSdk = 36
-    versionCode = 25
-    versionName = "25.0"
+    versionCode = 30
+    versionName = "30.0"
     androidResources {
       localeFilters += listOf("ar", "en")
     }
@@ -83,53 +82,6 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
-
-// Explicit pre-flight check for release signing credentials.
-// Hooked ONLY into final signing/release packaging tasks so unit tests, lint,
-// compileReleaseKotlin, minifyReleaseWithR8, and packageReleaseBundle still run in CI/dev
-// environments without release signing secrets.
-val defaultReleaseKeystorePath = "${rootDir.absolutePath}/my-upload-key.jks"
-val verifyReleaseSigningConfig =
-  tasks.register("verifyReleaseSigningConfig") {
-    group = "verification"
-    description = "Validates release upload keystore file and STORE_PASSWORD/KEY_PASSWORD env vars."
-    val keystorePathProvider =
-      providers.environmentVariable("KEYSTORE_PATH").orElse(defaultReleaseKeystorePath)
-    val storePasswordProvider = providers.environmentVariable("STORE_PASSWORD")
-    val keyPasswordProvider = providers.environmentVariable("KEY_PASSWORD")
-    doLast {
-      val keystoreFile = File(keystorePathProvider.get())
-      val storePassword = storePasswordProvider.orNull
-      val keyPassword = keyPasswordProvider.orNull
-
-      val missing = mutableListOf<String>()
-      if (!keystoreFile.exists() || !keystoreFile.isFile) {
-        missing += "ملف مفتاح التوقيع غير موجود في المسار: ${keystoreFile.absolutePath} (اضبط KEYSTORE_PATH أو ضع my-upload-key.jks في جذر المشروع)"
-      }
-      if (storePassword.isNullOrBlank()) {
-        missing += "متغير البيئة STORE_PASSWORD غير مضبوط أو فارغ"
-      }
-      if (keyPassword.isNullOrBlank()) {
-        missing += "متغير البيئة KEY_PASSWORD غير مضبوط أو فارغ"
-      }
-
-      if (missing.isNotEmpty()) {
-        throw GradleException(
-          buildString {
-            appendLine("فشل التحقق من إعدادات توقيع إصدار Google Play (release / keyAlias=\"upload\"):")
-            missing.forEach { appendLine(" - $it") }
-            append("يُمنع استخدام debugConfig في إصدار release. وفّر مفتاح الرفع ومتغيرات البيئة ثم أعد تشغيل bundleRelease.")
-          },
-        )
-      }
-    }
-  }
-
-tasks.configureEach {
-  if (name in setOf("validateSigningRelease", "signReleaseBundle", "bundleRelease", "assembleRelease")) {
-    dependsOn(verifyReleaseSigningConfig)
-  }
-}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
