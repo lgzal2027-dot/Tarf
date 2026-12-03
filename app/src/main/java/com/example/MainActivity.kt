@@ -102,6 +102,7 @@ import com.example.ui.components.DirectChatModal
 import com.example.ui.components.FilterChipsRow
 import com.example.ui.components.FullScreenLiveChatOverlay
 import com.example.ui.components.HeaderCard
+import com.example.ui.components.LiveChatSettingsDialog
 import com.example.ui.components.LiveChatViewModel
 import com.example.ui.components.MinimizedLiveChatCard
 import com.example.ui.components.PromoFeaturesModal
@@ -139,7 +140,7 @@ class MainActivity : ComponentActivity() {
           val adminControlViewModel: AdminControlViewModel =
             viewModel(factory = AdminControlViewModel.factory(appContext, supabaseRepository))
           val liveChatViewModel: LiveChatViewModel =
-            viewModel(factory = LiveChatViewModel.factory())
+            viewModel(factory = LiveChatViewModel.factory(appContext))
           LaunchedEffect(supabaseRepository, adminControlViewModel) {
             supabaseRepository.extraAllowedPlatformsProvider = {
               adminControlViewModel.uiState.value.publishedCardPolicy.extraPlatforms
@@ -184,6 +185,12 @@ fun TaarufMainScreen(
     liveChatViewModel?.draftText?.collectAsState()?.value ?: ""
   val liveChatErrorMessage =
     liveChatViewModel?.errorMessage?.collectAsState()?.value
+  val liveChatCustomName =
+    liveChatViewModel?.customDisplayName?.collectAsState()?.value.orEmpty()
+  val liveChatTextColorKey =
+    liveChatViewModel?.selectedTextColorKey?.collectAsState()?.value ?: "default"
+  val isLiveChatSettingsOpen =
+    liveChatViewModel?.isSettingsDialogOpen?.collectAsState()?.value ?: false
   val context = LocalContext.current
   val uriHandler = LocalUriHandler.current
   val snackbarHostState = remember { SnackbarHostState() }
@@ -412,6 +419,7 @@ fun TaarufMainScreen(
                 unreadCount = liveChatUnreadCount,
                 currentUserId = liveChatUserId,
                 onExpandClick = { liveChatViewModel?.openFullScreen() },
+                onSettingsClick = { liveChatViewModel?.openSettingsDialog() },
               )
             }
 
@@ -570,9 +578,20 @@ fun TaarufMainScreen(
       )
     },
     onMinimize = { liveChatViewModel?.minimizeChat() },
+    onSettingsClick = { liveChatViewModel?.openSettingsDialog() },
     errorMessage = liveChatErrorMessage,
     onClearError = { liveChatViewModel?.clearError() },
   )
+
+  if (isLiveChatSettingsOpen && liveChatViewModel != null) {
+    LiveChatSettingsDialog(
+      initialName = liveChatCustomName.ifBlank { if (authUiState.currentUser != null) liveChatUserName else "" },
+      initialColorKey = liveChatTextColorKey,
+      isSignedInUser = authUiState.currentUser != null,
+      onSave = { name, colorKey -> liveChatViewModel.saveChatPreferences(name, colorKey) },
+      onDismiss = { liveChatViewModel.closeSettingsDialog() },
+    )
+  }
   }
 
   if (uiState.isRegisterModalOpen) {
