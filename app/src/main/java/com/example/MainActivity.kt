@@ -102,6 +102,7 @@ import com.example.ui.components.DirectChatModal
 import com.example.ui.components.FilterChipsRow
 import com.example.ui.components.FullScreenLiveChatOverlay
 import com.example.ui.components.HeaderCard
+import com.example.ui.components.LiveChatBackgroundTheme
 import com.example.ui.components.LiveChatSettingsDialog
 import com.example.ui.components.LiveChatViewModel
 import com.example.ui.components.MinimizedLiveChatCard
@@ -191,6 +192,12 @@ fun TaarufMainScreen(
     liveChatViewModel?.selectedTextColorKey?.collectAsState()?.value ?: "default"
   val liveChatBubbleColorKey =
     liveChatViewModel?.selectedBubbleColorKey?.collectAsState()?.value ?: "default"
+  val liveChatBackgroundTheme =
+    liveChatViewModel?.backgroundTheme?.collectAsState()?.value ?: LiveChatBackgroundTheme()
+  val isSavingLiveChatBg =
+    liveChatViewModel?.isSavingBackground?.collectAsState()?.value ?: false
+  val liveChatBgError =
+    liveChatViewModel?.backgroundSaveError?.collectAsState()?.value
   val isLiveChatSettingsOpen =
     liveChatViewModel?.isSettingsDialogOpen?.collectAsState()?.value ?: false
   val context = LocalContext.current
@@ -422,6 +429,7 @@ fun TaarufMainScreen(
                 currentUserId = liveChatUserId,
                 onExpandClick = { liveChatViewModel?.openFullScreen() },
                 onSettingsClick = { liveChatViewModel?.openSettingsDialog() },
+                backgroundTheme = liveChatBackgroundTheme,
               )
             }
 
@@ -581,23 +589,32 @@ fun TaarufMainScreen(
     },
     onMinimize = { liveChatViewModel?.minimizeChat() },
     onSettingsClick = { liveChatViewModel?.openSettingsDialog() },
+    backgroundTheme = liveChatBackgroundTheme,
     errorMessage = liveChatErrorMessage,
     onClearError = { liveChatViewModel?.clearError() },
   )
 
-  if (isLiveChatSettingsOpen) {
-    liveChatViewModel?.let { chatVm ->
-      LiveChatSettingsDialog(
-        initialName = liveChatCustomName.ifBlank { if (authUiState.currentUser != null) liveChatUserName else "" },
-        initialColorKey = liveChatTextColorKey,
-        initialBubbleColorKey = liveChatBubbleColorKey,
-        isSignedInUser = authUiState.currentUser != null,
-        onSave = { name, colorKey, bubbleColorKey ->
-          chatVm.saveChatPreferences(name, colorKey, bubbleColorKey)
-        },
-        onDismiss = { chatVm.closeSettingsDialog() },
-      )
-    }
+  if (isLiveChatSettingsOpen && liveChatViewModel != null) {
+    LiveChatSettingsDialog(
+      initialName = liveChatCustomName.ifBlank { if (authUiState.currentUser != null) liveChatUserName else "" },
+      initialColorKey = liveChatTextColorKey,
+      initialBubbleColorKey = liveChatBubbleColorKey,
+      isSignedInUser = authUiState.currentUser != null,
+      isAdmin = authUiState.currentUser?.isAdmin == true,
+      currentBackgroundTheme = liveChatBackgroundTheme,
+      isSavingBackground = isSavingLiveChatBg,
+      backgroundError = liveChatBgError,
+      onSelectAdminBgColor = { colorKey -> liveChatViewModel.saveAdminBackgroundColor(colorKey) },
+      onUploadAdminBgImage = { uri -> liveChatViewModel.saveAdminBackgroundImage(uri) },
+      onResetAdminBg = { liveChatViewModel.resetAdminBackground() },
+      onSave = { name, colorKey, bubbleColorKey ->
+        liveChatViewModel.saveChatPreferences(name, colorKey, bubbleColorKey)
+      },
+      onDismiss = {
+        liveChatViewModel.clearBackgroundError()
+        liveChatViewModel.closeSettingsDialog()
+      },
+    )
   }
   }
 

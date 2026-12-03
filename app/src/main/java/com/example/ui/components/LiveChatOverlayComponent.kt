@@ -23,12 +23,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
@@ -51,7 +57,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.data.PhotoUploadCompressor
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +71,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -78,6 +89,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -169,6 +181,21 @@ data class LiveChatMessage(
     }
 }
 
+data class LiveChatBackgroundTheme(
+    val bgType: String = "default",
+    val bgColorKey: String = LiveChatBubbleColor.DEFAULT.key,
+    val bgImageUrl: String? = null
+) {
+    val backgroundColorOption: LiveChatBubbleColor
+        get() = LiveChatBubbleColor.fromKey(bgColorKey)
+
+    val hasCustomImage: Boolean
+        get() = bgType == "image" && !bgImageUrl.isNullOrBlank()
+
+    val hasCustomColor: Boolean
+        get() = bgType == "color" && backgroundColorOption.bubbleColor != null
+}
+
 class LiveChatViewModel(
     private val appContext: Context? = null,
     private val supabaseUrl: String = BuildConfig.SUPABASE_URL,
@@ -185,6 +212,15 @@ class LiveChatViewModel(
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+
+    private val uploadClient: OkHttpClient =
+        httpClient.newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
 
@@ -234,6 +270,15 @@ class LiveChatViewModel(
     private val _isSettingsDialogOpen = MutableStateFlow(false)
     val isSettingsDialogOpen: StateFlow<Boolean> = _isSettingsDialogOpen.asStateFlow()
 
+    private val _backgroundTheme = MutableStateFlow(LiveChatBackgroundTheme())
+    val backgroundTheme: StateFlow<LiveChatBackgroundTheme> = _backgroundTheme.asStateFlow()
+
+    private val _isSavingBackground = MutableStateFlow(false)
+    val isSavingBackground: StateFlow<Boolean> = _isSavingBackground.asStateFlow()
+
+    private val _backgroundSaveError = MutableStateFlow<String?>(null)
+    val backgroundSaveError: StateFlow<String?> = _backgroundSaveError.asStateFlow()
+
     private var initialLoadDone = false
     private var activeWebSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
@@ -282,7 +327,37 @@ class LiveChatViewModel(
         val baseUrl = requireBaseHttpUrl() ?: return
         viewModelScope.launch {
             fetchMessagesNow(baseUrl)
+            fetchBackgroundThemeNow(baseUrl)
         }
+    }
+
+    internal suspend fun fetchBackgroundThemeNow(baseUrl: HttpUrl? = requireBaseHttpUrl()): Boolean {
+        val urlBase = baseUrl ?: return false
+        val url =
+            urlBase.newBuilder()
+                .addPathSegments("rest/v1/live_chat_theme")
+                .addQueryParameter("select", "id,bg_type,bg_color_key,bg_image_url")
+                .addQueryParameter("id", "eq.global")
+                .addQueryParameter("limit", "1")
+                .build()
+
+        val result =
+            withContext(ioDispatcher) {
+                runCatching {
+                    val request = Request.Builder().url(url).get().applySupabaseHeaders().build()
+                    httpClient.newCall(request).execute().use { response ->
+                        val body = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            return@use null
+                        }
+                        parseThemeArray(body)
+                    }
+                }
+            }
+
+        val parsed = result.getOrNull() ?: return false
+        _backgroundTheme.value = parsed
+        return true
     }
 
     internal suspend fun fetchMessagesNow(baseUrl: HttpUrl? = requireBaseHttpUrl()): Boolean {
@@ -332,6 +407,7 @@ class LiveChatViewModel(
                     val intervalMs = if (_isExpanded.value) 5_000L else 12_000L
                     delay(intervalMs)
                     fetchMessagesNow()
+                    fetchBackgroundThemeNow()
                 }
             }
     }
@@ -363,7 +439,7 @@ class LiveChatViewModel(
                         val accessTokenField =
                             anonBearerToken()?.let { ""","access_token":${jsonString(it)}""" }.orEmpty()
                         val joinPayload =
-                            """{"topic":"realtime:public:live_chat_messages","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":""},"postgres_changes":[{"event":"INSERT","schema":"public","table":"live_chat_messages"}]}""" +
+                            """{"topic":"realtime:public:live_chat_messages","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":""},"postgres_changes":[{"event":"INSERT","schema":"public","table":"live_chat_messages"},{"event":"*","schema":"public","table":"live_chat_theme"}]}""" +
                                 accessTokenField +
                                 """},"ref":"$joinRef"}"""
                         webSocket.send(joinPayload)
@@ -382,6 +458,11 @@ class LiveChatViewModel(
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
+                        val incomingTheme = parseRealtimeThemeUpdate(text)
+                        if (incomingTheme != null) {
+                            _backgroundTheme.value = incomingTheme
+                            return
+                        }
                         val incoming = parseRealtimeInsertMessage(text) ?: return
                         viewModelScope.launch {
                             mergeIncomingMessage(incoming)
@@ -483,6 +564,203 @@ class LiveChatViewModel(
             ?.putString(KEY_BUBBLE_COLOR, cleanBubble)
             ?.apply()
         _isSettingsDialogOpen.value = false
+    }
+
+    fun clearBackgroundError() {
+        _backgroundSaveError.value = null
+    }
+
+    fun saveAdminBackgroundColor(colorKey: String) {
+        val safeColor = LiveChatBubbleColor.fromKey(colorKey)
+        val bgType = if (safeColor == LiveChatBubbleColor.DEFAULT) "default" else "color"
+        viewModelScope.launch {
+            persistAdminBackgroundTheme(
+                bgType = bgType,
+                bgColorKey = safeColor.key,
+                bgImageUrl = null
+            )
+        }
+    }
+
+    fun resetAdminBackground() {
+        viewModelScope.launch {
+            persistAdminBackgroundTheme(
+                bgType = "default",
+                bgColorKey = LiveChatBubbleColor.DEFAULT.key,
+                bgImageUrl = null
+            )
+        }
+    }
+
+    fun saveAdminBackgroundImage(localPhotoUri: String) {
+        val ctx = appContext
+        if (ctx == null) {
+            _backgroundSaveError.value = "تعذر الوصول لسياق التطبيق لرفع الصورة."
+            return
+        }
+        viewModelScope.launch {
+            _isSavingBackground.value = true
+            _backgroundSaveError.value = null
+            try {
+                val baseUrl = requireBaseHttpUrl()
+                    ?: throw IOException("إعدادات Supabase غير مكتملة.")
+                val (adminUid, firebaseToken) = resolveAdminFirebaseAuth()
+                val compressedBytes =
+                    withContext(ioDispatcher) {
+                        PhotoUploadCompressor.compressAndValidate(ctx, localPhotoUri).getOrThrow()
+                    }
+                val fileName = "chat_bg_${UUID.randomUUID()}.jpg"
+                val uploadUrl =
+                    baseUrl.newBuilder()
+                        .addPathSegments("storage/v1/object")
+                        .addPathSegment(STORAGE_BUCKET)
+                        .addPathSegment(adminUid)
+                        .addPathSegment(fileName)
+                        .build()
+
+                withContext(ioDispatcher) {
+                    val uploadReq =
+                        Request.Builder()
+                            .url(uploadUrl)
+                            .post(compressedBytes.toRequestBody(JPEG_MEDIA_TYPE))
+                            .header("apikey", normalizedAnonKey)
+                            .header("Authorization", "Bearer $firebaseToken")
+                            .header("x-upsert", "false")
+                            .header("cache-control", "3600")
+                            .build()
+                    uploadClient.newCall(uploadReq).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw IOException("تعذر رفع صورة الخلفية (${resp.code}): ${body.take(160)}")
+                        }
+                    }
+                }
+
+                // Sign a 1-year URL so it renders cleanly whether bucket is public or private
+                val resolvedImageUrl =
+                    withContext(ioDispatcher) {
+                        val signUrl =
+                            baseUrl.newBuilder()
+                                .addPathSegments("storage/v1/object/sign")
+                                .addPathSegment(STORAGE_BUCKET)
+                                .addPathSegment(adminUid)
+                                .addPathSegment(fileName)
+                                .build()
+                        val signReq =
+                            Request.Builder()
+                                .url(signUrl)
+                                .post("""{"expiresIn":31536000}""".toRequestBody(JSON_MEDIA_TYPE))
+                                .header("apikey", normalizedAnonKey)
+                                .header("Authorization", "Bearer $firebaseToken")
+                                .header("Accept", "application/json")
+                                .build()
+                        val signedPath =
+                            runCatching {
+                                httpClient.newCall(signReq).execute().use { resp ->
+                                    if (!resp.isSuccessful) return@use null
+                                    val body = resp.body?.string().orEmpty()
+                                    JSONObject(body).optString("signedURL", "").trim().takeIf { it.isNotEmpty() }
+                                }
+                            }.getOrNull()
+
+                        if (signedPath != null) {
+                            when {
+                                signedPath.startsWith("http://") || signedPath.startsWith("https://") -> signedPath
+                                signedPath.startsWith("/storage/v1/") -> "$normalizedBaseUrl$signedPath"
+                                signedPath.startsWith("/") -> "$normalizedBaseUrl/storage/v1$signedPath"
+                                else -> "$normalizedBaseUrl/storage/v1/$signedPath"
+                            }
+                        } else {
+                            baseUrl.newBuilder()
+                                .addPathSegments("storage/v1/object/public")
+                                .addPathSegment(STORAGE_BUCKET)
+                                .addPathSegment(adminUid)
+                                .addPathSegment(fileName)
+                                .build()
+                                .toString()
+                        }
+                    }
+
+                persistAdminBackgroundTheme(
+                    bgType = "image",
+                    bgColorKey = LiveChatBubbleColor.DEFAULT.key,
+                    bgImageUrl = resolvedImageUrl,
+                    preResolvedAuth = adminUid to firebaseToken
+                )
+            } catch (e: Throwable) {
+                _backgroundSaveError.value = e.message ?: "تعذر حفظ صورة الخلفية، حاول مجدداً."
+            } finally {
+                _isSavingBackground.value = false
+            }
+        }
+    }
+
+    private suspend fun resolveAdminFirebaseAuth(): Pair<String, String> {
+        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
+            ?: throw IllegalStateException("يرجى تسجيل الدخول بحساب الإدارة أولاً.")
+        val token = user.getIdToken(false).await()?.token?.trim().orEmpty()
+        if (token.isEmpty()) {
+            throw IOException("تعذر التحقق من جلسة الإدارة في Firebase.")
+        }
+        return user.uid to token
+    }
+
+    internal suspend fun persistAdminBackgroundTheme(
+        bgType: String,
+        bgColorKey: String,
+        bgImageUrl: String?,
+        preResolvedAuth: Pair<String, String>? = null
+    ): Boolean {
+        _isSavingBackground.value = true
+        _backgroundSaveError.value = null
+        return try {
+            val baseUrl = requireBaseHttpUrl()
+                ?: throw IOException("إعدادات Supabase غير مكتملة.")
+            val (adminUid, firebaseToken) = preResolvedAuth ?: resolveAdminFirebaseAuth()
+            val url =
+                baseUrl.newBuilder()
+                    .addPathSegments("rest/v1/live_chat_theme")
+                    .addQueryParameter("on_conflict", "id")
+                    .build()
+            val imageField =
+                if (bgImageUrl.isNullOrBlank()) "null" else jsonString(bgImageUrl)
+            val payload =
+                "{" +
+                    """"id":"global",""" +
+                    """"bg_type":${jsonString(bgType)},""" +
+                    """"bg_color_key":${jsonString(bgColorKey)},""" +
+                    """"bg_image_url":$imageField,""" +
+                    """"updated_by_uid":${jsonString(adminUid)}""" +
+                    "}"
+
+            val savedTheme =
+                withContext(ioDispatcher) {
+                    val req =
+                        Request.Builder()
+                            .url(url)
+                            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                            .header("apikey", normalizedAnonKey)
+                            .header("Authorization", "Bearer $firebaseToken")
+                            .header("Accept", "application/json")
+                            .header("Prefer", "resolution=merge-duplicates,return=representation")
+                            .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            throw IOException("تعذر حفظ خلفية الدردشة (${resp.code}): ${body.take(140)}")
+                        }
+                        parseThemeArray(body) ?: LiveChatBackgroundTheme(bgType, bgColorKey, bgImageUrl)
+                    }
+                }
+            _backgroundTheme.value = savedTheme
+            _backgroundSaveError.value = null
+            true
+        } catch (e: Throwable) {
+            _backgroundSaveError.value = e.message ?: "تعذر حفظ خلفية الدردشة."
+            false
+        } finally {
+            _isSavingBackground.value = false
+        }
     }
 
     fun sendMessage(
@@ -619,6 +897,8 @@ class LiveChatViewModel(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val JPEG_MEDIA_TYPE = "image/jpeg".toMediaType()
+        private const val STORAGE_BUCKET = "public-assets"
         private const val PREFS_NAME = "taaruf_live_chat_prefs"
         private const val KEY_DISPLAY_NAME = "custom_display_name"
         private const val KEY_TEXT_COLOR = "selected_text_color"
@@ -646,6 +926,47 @@ class LiveChatViewModel(
             }
             sb.append('"')
             return sb.toString()
+        }
+
+        internal fun parseThemeArray(rawJson: String): LiveChatBackgroundTheme? =
+            runCatching {
+                val trimmed = rawJson.trim()
+                val obj =
+                    when {
+                        trimmed.startsWith("[") -> JSONArray(trimmed).optJSONObject(0)
+                        trimmed.startsWith("{") -> JSONObject(trimmed)
+                        else -> null
+                    } ?: return@runCatching null
+                parseThemeObject(obj)
+            }.getOrNull()
+
+        internal fun parseRealtimeThemeUpdate(rawFrame: String): LiveChatBackgroundTheme? =
+            runCatching {
+                val root = JSONObject(rawFrame)
+                if (root.optString("event", "") != "postgres_changes") return@runCatching null
+                val payload = root.optJSONObject("payload") ?: return@runCatching null
+                val data = payload.optJSONObject("data") ?: payload
+                val table = data.optString("table", "")
+                if (table != "live_chat_theme") return@runCatching null
+                val record = data.optJSONObject("record") ?: return@runCatching null
+                parseThemeObject(record)
+            }.getOrNull()
+
+        private fun parseThemeObject(obj: JSONObject): LiveChatBackgroundTheme {
+            val bgType = obj.optString("bg_type", "default").trim().lowercase(Locale.US)
+            val safeType = if (bgType in setOf("default", "color", "image")) bgType else "default"
+            val bgColorKey = LiveChatBubbleColor.fromKey(obj.optString("bg_color_key", "default")).key
+            val rawUrl = obj.optString("bg_image_url", "").trim()
+            val safeUrl =
+                rawUrl.takeIf {
+                    it.isNotEmpty() && !it.equals("null", ignoreCase = true) &&
+                        (it.startsWith("https://") || it.startsWith("http://"))
+                }
+            return LiveChatBackgroundTheme(
+                bgType = if (safeType == "image" && safeUrl == null) "default" else safeType,
+                bgColorKey = bgColorKey,
+                bgImageUrl = safeUrl
+            )
         }
 
         internal fun parseMessagesArray(rawJson: String): List<LiveChatMessage> =
@@ -724,12 +1045,46 @@ class LiveChatViewModel(
 }
 
 @Composable
+private fun LiveChatBackgroundLayer(
+    theme: LiveChatBackgroundTheme,
+    defaultColor: Color,
+    scrimAlpha: Float = 0.24f,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier.background(defaultColor)) {
+        when {
+            theme.hasCustomImage -> {
+                AsyncImage(
+                    model = theme.bgImageUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = scrimAlpha))
+                )
+            }
+            theme.hasCustomColor -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(theme.backgroundColorOption.bubbleColor ?: defaultColor)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun MinimizedLiveChatCard(
     messages: List<LiveChatMessage>,
     unreadCount: Int,
     currentUserId: String,
     onExpandClick: () -> Unit,
     onSettingsClick: () -> Unit = {},
+    backgroundTheme: LiveChatBackgroundTheme = LiveChatBackgroundTheme(),
     modifier: Modifier = Modifier
 ) {
     val gradientBorder = Brush.linearGradient(
@@ -756,12 +1111,19 @@ fun MinimizedLiveChatCard(
                 .background(gradientBorder)
                 .padding(1.5.dp)
                 .clip(RoundedCornerShape(16.5.dp))
-                .background(MaterialTheme.colorScheme.surface)
                 .clickable { onExpandClick() }
-                .padding(12.dp)
                 .testTag("live_chat_minimized_card")
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiveChatBackgroundLayer(
+                theme = backgroundTheme,
+                defaultColor = MaterialTheme.colorScheme.surface,
+                scrimAlpha = 0.30f,
+                modifier = Modifier.matchParentSize()
+            )
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -974,6 +1336,7 @@ fun FullScreenLiveChatOverlay(
     onSendMessage: (String) -> Unit,
     onMinimize: () -> Unit,
     onSettingsClick: () -> Unit = {},
+    backgroundTheme: LiveChatBackgroundTheme = LiveChatBackgroundTheme(),
     errorMessage: String? = null,
     onClearError: () -> Unit = {}
 ) {
@@ -992,11 +1355,19 @@ fun FullScreenLiveChatOverlay(
         exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(260)) + fadeOut()
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
                     .imePadding()
+            ) {
+                LiveChatBackgroundLayer(
+                    theme = backgroundTheme,
+                    defaultColor = MaterialTheme.colorScheme.background,
+                    scrimAlpha = 0.22f,
+                    modifier = Modifier.matchParentSize()
+                )
+            Column(
+                modifier = Modifier.fillMaxSize()
             ) {
                 Row(
                     modifier = Modifier
@@ -1163,6 +1534,7 @@ fun FullScreenLiveChatOverlay(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1250,6 +1622,13 @@ fun LiveChatSettingsDialog(
     initialColorKey: String,
     initialBubbleColorKey: String = LiveChatBubbleColor.DEFAULT.key,
     isSignedInUser: Boolean,
+    isAdmin: Boolean = false,
+    currentBackgroundTheme: LiveChatBackgroundTheme = LiveChatBackgroundTheme(),
+    isSavingBackground: Boolean = false,
+    backgroundError: String? = null,
+    onSelectAdminBgColor: (String) -> Unit = {},
+    onUploadAdminBgImage: (String) -> Unit = {},
+    onResetAdminBg: () -> Unit = {},
     onSave: (displayName: String, colorKey: String, bubbleColorKey: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1260,6 +1639,14 @@ fun LiveChatSettingsDialog(
     var selectedBubbleColor by remember(initialBubbleColorKey) {
         mutableStateOf(LiveChatBubbleColor.fromKey(initialBubbleColorKey))
     }
+    val photoPickerLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            if (uri != null) {
+                onUploadAdminBgImage(uri.toString())
+            }
+        }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1458,6 +1845,152 @@ fun LiveChatSettingsDialog(
                                             },
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isAdmin) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "خلفية الدردشة العامة (خاص بالإدارة):",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFFFACC15)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = !isSavingBackground,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_chat_admin_upload_bg_button"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("رفع صورة", fontSize = 12.sp)
+                            }
+
+                            OutlinedButton(
+                                onClick = onResetAdminBg,
+                                enabled = !isSavingBackground,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("live_chat_admin_reset_bg_button"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Restore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("افتراضي", fontSize = 12.sp)
+                            }
+                        }
+
+                        if (isSavingBackground) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "جاري حفظ خلفية الدردشة للجميع...",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (!backgroundError.isNullOrBlank()) {
+                            Text(
+                                text = backgroundError,
+                                fontSize = 11.sp,
+                                color = Color(0xFFF87171)
+                            )
+                        }
+
+                        if (currentBackgroundTheme.hasCustomImage) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(72.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                            ) {
+                                AsyncImage(
+                                    model = currentBackgroundTheme.bgImageUrl,
+                                    contentDescription = "معاينة خلفية الدردشة",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiveChatBubbleColor.entries.chunked(4).forEach { rowColors ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    rowColors.forEach { option ->
+                                        val isSelected =
+                                            !currentBackgroundTheme.hasCustomImage &&
+                                                ((option == LiveChatBubbleColor.DEFAULT && currentBackgroundTheme.bgType == "default") ||
+                                                    (currentBackgroundTheme.bgType == "color" && currentBackgroundTheme.bgColorKey == option.key))
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier.clickable(enabled = !isSavingBackground) {
+                                                onSelectAdminBgColor(option.key)
+                                            }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(option.swatchColor)
+                                                    .border(
+                                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                                        color = if (isSelected) Color(0xFFFACC15) else Color.White.copy(alpha = 0.35f),
+                                                        shape = CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = option.labelAr,
+                                                        tint = if (option.isLight) Color(0xFF0F172A) else Color.White,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = option.labelAr,
+                                                fontSize = 9.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }

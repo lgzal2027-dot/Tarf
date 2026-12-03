@@ -107,6 +107,8 @@ class LiveChatOverlayUnitTest {
               200 to """[{"id":"id_1","sender_id":"u1","sender_name":"أحمد","sender_flag":"🇸🇦","text":"مرحبا","created_at":"2026-12-03T10:00:00Z"}]"""
             method == "POST" && path == "/rest/v1/live_chat_messages" ->
               201 to """[{"id":"id_2","sender_id":"u2","sender_name":"سارة","sender_flag":"","text":"أهلاً بالجميع","created_at":"2026-12-03T10:01:00Z"}]"""
+            method == "POST" && path == "/rest/v1/live_chat_theme" ->
+              201 to """[{"id":"global","bg_type":"color","bg_color_key":"purple","bg_image_url":null}]"""
             else ->
               404 to """{"message":"Not found"}"""
           }
@@ -173,6 +175,21 @@ class LiveChatOverlayUnitTest {
         assertTrue(vmJwt.fetchMessagesNow())
         assertEquals(jwtKey, receivedApiKeys.last())
         assertEquals("Bearer $jwtKey", receivedAuthHeaders.last())
+
+        // 3. Admin background theme update posts to /rest/v1/live_chat_theme with Firebase JWT
+        assertTrue(
+          vmPub.persistAdminBackgroundTheme(
+            bgType = "color",
+            bgColorKey = "purple",
+            bgImageUrl = null,
+            preResolvedAuth = "admin_uid_1" to "firebase.admin.jwt",
+          ),
+        )
+        assertEquals("/rest/v1/live_chat_theme", receivedPaths.last())
+        assertEquals("Bearer firebase.admin.jwt", receivedAuthHeaders.last())
+        assertTrue(receivedBodies.last().contains("\"bg_color_key\":\"purple\""))
+        assertEquals("color", vmPub.backgroundTheme.value.bgType)
+        assertEquals("purple", vmPub.backgroundTheme.value.bgColorKey)
       } finally {
         server.stop(0)
       }
